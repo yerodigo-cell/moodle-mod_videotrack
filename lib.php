@@ -1035,7 +1035,12 @@ function mod_videotrack_pluginfile($course, $cm, $context, $filearea, $args, $fo
     if ($context->contextlevel != CONTEXT_MODULE) {
         return false;
     }
-    require_login($course, true, $cm);
+    try {
+        require_login($course, true, $cm, false, true);
+    } catch (require_login_exception $e) {
+        unset($e);
+        return false;
+    }
     if (!has_capability('mod/videotrack:view', $context)) {
         return false;
     }
