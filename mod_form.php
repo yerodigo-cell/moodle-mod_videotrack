@@ -37,7 +37,7 @@ class mod_videotrack_mod_form extends moodleform_mod {
      * Define the form.
      */
     public function definition() {
-        global $CFG;
+        global $CFG, $PAGE;
         $mform = $this->_form;
 
         $mform->addElement('header', 'general', get_string('general', 'form'));
@@ -87,6 +87,16 @@ class mod_videotrack_mod_form extends moodleform_mod {
         );
         $mform->addHelpButton('captions', 'captionsfile', 'mod_videotrack');
 
+        // Transcription (.txt) file uploader.
+        $mform->addElement(
+            'filemanager',
+            'transcription',
+            get_string('transcriptionfile', 'mod_videotrack'),
+            null,
+            ['subdirs' => 0, 'maxbytes' => $CFG->maxbytes, 'maxfiles' => 1, 'accepted_types' => ['.txt']]
+        );
+        $mform->addHelpButton('transcription', 'transcriptionfile', 'mod_videotrack');
+
         // New fields for Google Drive / manual tracking.
         $mform->addElement('checkbox', 'isgdrive', get_string('isgdrive', 'mod_videotrack'));
         $mform->addHelpButton('isgdrive', 'isgdrive', 'mod_videotrack');
@@ -128,16 +138,24 @@ class mod_videotrack_mod_form extends moodleform_mod {
         $mform->setDefault('displaymode', 0);
         $mform->addHelpButton('displaymode', 'displaymode', 'mod_videotrack');
 
-        // Accent colour (Hex code, defaults to current sky-blue #0ea5e9 if left empty).
-        $mform->addElement(
-            'text',
-            'accentcolor',
-            get_string('accentcolor', 'mod_videotrack'),
-            ['size' => '10', 'placeholder' => '#0ea5e9']
-        );
+        // Accent colour (native HTML5 browser color picker synced to hidden accentcolor field).
+        $mform->addElement('hidden', 'accentcolor', '#0ea5e9');
         $mform->setType('accentcolor', PARAM_RAW_TRIMMED);
-        $mform->setDefault('accentcolor', '#0ea5e9');
-        $mform->addHelpButton('accentcolor', 'accentcolor', 'mod_videotrack');
+        $mform->addElement('static', 'accentcolor_picker', get_string('accentcolor', 'mod_videotrack'), '');
+        $mform->addHelpButton('accentcolor_picker', 'accentcolor', 'mod_videotrack');
+        $PAGE->requires->js_init_code(
+            '(function(){' .
+            'var p=document.getElementById("id_accentcolor_picker");' .
+            'if(!p)return;' .
+            'var sync=function(){' .
+            'p.title=p.value;' .
+            'var h=p.form?p.form.querySelector("input[name=accentcolor]"):document.querySelector("input[name=accentcolor]");' .
+            'if(h){h.value=p.value;}' .
+            '};' .
+            'p.addEventListener("input",sync);' .
+            'p.addEventListener("change",sync);' .
+            '})();'
+        );
 
         // Focus Mode (Auto-pause when switching tabs or windows).
         $mform->addElement(
@@ -153,6 +171,42 @@ class mod_videotrack_mod_form extends moodleform_mod {
 
         $this->standard_coursemodule_elements();
         $this->add_action_buttons();
+    }
+
+    /**
+     * Render the native HTML5 color picker after form data is loaded.
+     *
+     * @return void
+     */
+    public function definition_after_data() {
+        parent::definition_after_data();
+
+        $mform = $this->_form;
+        $rawval = $mform->elementExists('accentcolor') ? $mform->getElementValue('accentcolor') : '';
+        if (is_array($rawval)) {
+            $rawval = reset($rawval);
+        }
+        $rawstr = trim((string)$rawval);
+        if ($rawstr === '' && !empty($this->current->accentcolor)) {
+            $rawstr = (string)$this->current->accentcolor;
+        }
+        $hex = videotrack_normalize_colorpicker_hex($rawstr);
+
+        if ($mform->elementExists('accentcolor')) {
+            $mform->getElement('accentcolor')->setValue($hex);
+        }
+
+        $label = s(get_string('accentcolor', 'mod_videotrack'));
+        $js = 'this.title=this.value;var h=this.form?this.form.querySelector(\'input[name=accentcolor]\'):null;' .
+            'if(h){h.value=this.value;}';
+        $pickerhtml = '<input type="color" id="id_accentcolor_picker" value="' . s($hex) . '" ' .
+            'aria-label="' . $label . '" title="' . s($hex) . '" ' .
+            'style="width: 52px; height: 38px; padding: 3px; border: 1px solid #8f959e; ' .
+            'border-radius: 8px; background-color: #fff; cursor: pointer;" ' .
+            'oninput="' . $js . '" onchange="' . $js . '">';
+        if ($mform->elementExists('accentcolor_picker')) {
+            $mform->getElement('accentcolor_picker')->setValue($pickerhtml);
+        }
     }
 
     /**
@@ -240,12 +294,22 @@ class mod_videotrack_mod_form extends moodleform_mod {
             );
             $defaultvalues['captions'] = $captionsdraftitemid;
 
+            $transcriptiondraftitemid = file_get_submitted_draft_itemid('transcription');
+            file_prepare_draft_area(
+                $transcriptiondraftitemid,
+                $this->context->id,
+                'mod_videotrack',
+                'transcription',
+                0,
+                ['subdirs' => 0, 'maxfiles' => 1]
+            );
+            $defaultvalues['transcription'] = $transcriptiondraftitemid;
+
             $pct = isset($defaultvalues['targetpercent']) ? (int)$defaultvalues['targetpercent'] : 0;
             $defaultvalues[$enabledel] = ($pct > 0) ? 1 : 0;
             $defaultvalues[$valueel] = ($pct > 0) ? $pct : 80;
 
-            $savedcolor = isset($defaultvalues['accentcolor']) ? trim((string)$defaultvalues['accentcolor']) : '';
-            $defaultvalues['accentcolor'] = ($savedcolor !== '') ? $savedcolor : '#0ea5e9';
+            $defaultvalues['accentcolor'] = videotrack_normalize_colorpicker_hex($defaultvalues['accentcolor'] ?? '#0ea5e9');
             $defaultvalues['displaymode'] = isset($defaultvalues['displaymode']) ? (int)$defaultvalues['displaymode'] : 0;
         } else {
             $defaultvalues[$enabledel] = 1;
@@ -336,10 +400,29 @@ class mod_videotrack_mod_form extends moodleform_mod {
             }
         }
 
+        // Validate transcription file extension (.txt).
+        $transcriptiondraftid = $data['transcription'] ?? 0;
+        if ($transcriptiondraftid) {
+            $transcriptionfiles = $fs->get_area_files(
+                $filecontext->id,
+                'user',
+                'draft',
+                $transcriptiondraftid,
+                'id',
+                false
+            );
+            foreach ($transcriptionfiles as $tf) {
+                $ext = strtolower(pathinfo($tf->get_filename(), PATHINFO_EXTENSION));
+                if ($ext !== 'txt') {
+                    $errors['transcription'] = get_string('invalidfiletype', 'error', $tf->get_filename());
+                }
+            }
+        }
+
         // Validate hex color if provided (accepts #RRGGBB, RRGGBB, #RGB, RGB).
         $accentcolor = trim($data['accentcolor'] ?? '');
         if ($accentcolor !== '' && videotrack_sanitize_accentcolor($accentcolor) === '') {
-            $errors['accentcolor'] = get_string('error_invalidcolor', 'mod_videotrack');
+            $errors['accentcolor_picker'] = get_string('error_invalidcolor', 'mod_videotrack');
         }
 
         $suffix = method_exists($this, 'get_suffix') ? $this->get_suffix() : '';

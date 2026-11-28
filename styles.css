@@ -258,6 +258,95 @@
     border-top: 1px solid #f1f5f9;
 }
 
+/* Collapsible Accessible Video Transcription (<details>) */
+.vt-transcription {
+    margin-top: 16px;
+    border: 1px solid #e2e8f0;
+    border-radius: 12px;
+    background-color: #f8fafc;
+    overflow: hidden;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.vt-transcription:hover {
+    border-color: #cbd5e1;
+}
+
+.vt-transcription[open] {
+    background-color: #fff;
+    border-color: #cbd5e1;
+    box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+
+.vt-transcription-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 12px 16px;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    font-size: 0.94rem;
+    font-weight: 600;
+    color: #0f172a;
+    background-color: #f8fafc;
+    transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.vt-transcription-summary::-webkit-details-marker {
+    display: none;
+}
+
+.vt-transcription-summary:hover {
+    background-color: #f1f5f9;
+}
+
+.vt-transcription-summary:focus-visible {
+    outline: 2px solid var(--vt-accent, #0ea5e9);
+    outline-offset: -2px;
+    border-radius: 11px;
+}
+
+.vt-transcription-summary-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.vt-transcription-icon {
+    color: var(--vt-accent, #0ea5e9);
+    flex-shrink: 0;
+}
+
+.vt-transcription-chevron {
+    color: #64748b;
+    flex-shrink: 0;
+    transition: transform 0.22s ease, color 0.2s ease;
+}
+
+.vt-transcription[open] .vt-transcription-chevron {
+    transform: rotate(180deg);
+    color: var(--vt-accent, #0ea5e9);
+}
+
+.vt-transcription-body {
+    padding: 14px 16px;
+    border-top: 1px solid #e2e8f0;
+    background-color: #fff;
+    max-height: 300px;
+    overflow-y: auto;
+}
+
+.vt-transcription-content {
+    margin: 0;
+    font-size: 0.92rem;
+    line-height: 1.65;
+    color: #334155;
+    white-space: pre-line;
+    word-break: break-word;
+}
+
 /* Viewing Progress Bar & Percentage Text (Default Sky-Blue vs Custom Accent Colour) */
 .vt-progress-text,
 #vt-progress-text {
@@ -1010,6 +1099,26 @@ video::cue {
         width: 34px !important;
         height: 34px !important;
         font-size: 17px !important;
+    }
+
+    .vt-transcription {
+        margin-top: 12px;
+        border-radius: 10px;
+    }
+
+    .vt-transcription-summary {
+        padding: 10px 12px;
+        font-size: 0.88rem;
+    }
+
+    .vt-transcription-body {
+        padding: 12px;
+        max-height: 220px;
+    }
+
+    .vt-transcription-content {
+        font-size: 0.85rem;
+        line-height: 1.55;
     }
 
     /* Fit popup modal height cleanly on mobile without huge empty space below */

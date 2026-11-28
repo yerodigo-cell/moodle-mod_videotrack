@@ -29,6 +29,9 @@
         "isgdrive": false,
         "hascaptions": false,
         "captionsurl": "",
+        "hastranscription": false,
+        "transcriptiontext": "",
+        "transcriptiontitle": "Transcription",
         "accentcolor": "#0ea5e9",
         "hascustomaccent": false,
         "isembed": false,
@@ -335,6 +338,29 @@
             </div>
             {{/showprogressbar}}
         </div>
+
+        {{#hastranscription}}
+        <details id="vt-transcription-details" class="vt-transcription">
+            <summary class="vt-transcription-summary">
+                <span class="vt-transcription-summary-label">
+                    <svg class="vt-transcription-icon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                        <polyline points="14 2 14 8 20 8"></polyline>
+                        <line x1="16" y1="13" x2="8" y2="13"></line>
+                        <line x1="16" y1="17" x2="8" y2="17"></line>
+                        <line x1="10" y1="9" x2="8" y2="9"></line>
+                    </svg>
+                    <span>{{transcriptiontitle}}</span>
+                </span>
+                <svg class="vt-transcription-chevron" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+            </summary>
+            <div class="vt-transcription-body">
+                <div class="vt-transcription-content">{{transcriptiontext}}</div>
+            </div>
+        </details>
+        {{/hastranscription}}
     </div>
 </div>
 
@@ -422,6 +448,10 @@ require(['jquery'], function($) {
 
     syncParentIframeHeight();
     $(window).on('load resize', syncParentIframeHeight);
+    var transcriptionEl = document.getElementById('vt-transcription-details');
+    if (transcriptionEl) {
+        transcriptionEl.addEventListener('toggle', syncParentIframeHeight);
+    }
     if (window.ResizeObserver) {
         var cardEl = document.querySelector('.videotrack-card');
         if (cardEl) {

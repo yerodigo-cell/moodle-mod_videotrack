@@ -46,10 +46,11 @@ class backup_videotrack_activity_structure_step extends backup_activity_structur
         // Connect database table fields.
         $videotrack->set_source_table('videotrack', ['id' => backup::VAR_ACTIVITYID]);
 
-        // Backup files in 'intro', 'video', and 'captions' fileareas.
+        // Backup files in 'intro', 'video', 'captions', and 'transcription' fileareas.
         $videotrack->annotate_files('mod_videotrack', 'intro', null); // Default intro files.
         $videotrack->annotate_files('mod_videotrack', 'video', null); // Local uploaded video files.
         $videotrack->annotate_files('mod_videotrack', 'captions', null); // Captions files (.vtt / .srt).
+        $videotrack->annotate_files('mod_videotrack', 'transcription', null); // Transcription files (.txt).
 
         return $this->prepare_activity_structure($videotrack);
     }

@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file.
 
 ## [1.7.2] - 2026-11-28
 
+### New Features & Accessibility
+* **Accessible Video Transcription (`.txt` + HTML `<details>`):** Added a **Transcription (TXT file)** uploader in `mod_form.php` (`transcription` file area) with `.txt` validation, full Moodle backup/restore support, automatic encoding/line-ending normalization (`videotrack_prepare_transcription_text()`), XSS-safe rendering inside a collapsible native `<details id="vt-transcription-details">` accordion in `templates/player.mustache`, and automatic iframe height synchronization in inline/popup display modes.
+* **Native Browser Colour Picker for Accent Colour:** Replaced the plain hex text input for **Accent colour** in `mod_form.php` with an HTML5 `<input type="color">` picker (`videotrack_normalize_colorpicker_hex()`), keeping `#0ea5e9` as the default and preserving saved custom colours.
+
 ### Security & Validation Fixes
 * **Closes `GHSA-5f2h-pr35-63gr` (completes `mod_videotrack/VTRK-SEC-001` / Issue #9):** Removed the 50-point increment gate in `classes/external/save_progress.php` (`is_progress_plausible()`) so wall-clock and playback-time validation applies to every increment. Requires an initialized baseline, enforces per-step and cumulative session wall-clock bounds (`timecreated` and `timemodified`), blocks same-second bursts (`elapsed < 1s`), derives stored progress directly from `currenttime` via `compute_percent_from_time()` when `manualtime` is configured, and limits unknown-duration jumps to `25%` with advancing `currenttime` consistency checks.
   * **Backing PHPUnit tests (`tests/security_and_privacy_test.php`):**

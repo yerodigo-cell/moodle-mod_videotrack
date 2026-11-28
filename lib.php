@@ -43,6 +43,25 @@ function videotrack_sanitize_accentcolor(?string $color): string {
 }
 
 /**
+ * Returns a strict 7-character lowercase #rrggbb hex string suitable for HTML5 <input type="color">.
+ *
+ * Expands 3-digit shorthand (#rgb to #rrggbb) and falls back to #0ea5e9 when empty or invalid.
+ *
+ * @param string|null $color Raw color string.
+ * @return string Valid 7-character lowercase #rrggbb hex color.
+ */
+function videotrack_normalize_colorpicker_hex(?string $color): string {
+    $sanitized = videotrack_sanitize_accentcolor($color);
+    if ($sanitized === '') {
+        return '#0ea5e9';
+    }
+    if (strlen($sanitized) === 4) {
+        return '#' . $sanitized[1] . $sanitized[1] . $sanitized[2] . $sanitized[2] . $sanitized[3] . $sanitized[3];
+    }
+    return $sanitized;
+}
+
+/**
  * Ensures the 'accentcolor' and 'displaymode' columns exist in {videotrack} even if site upgrade has not been run yet.
  *
  * @return void
@@ -894,6 +913,17 @@ function videotrack_add_instance($videotrack, $mform = null) {
         );
     }
 
+    if (isset($videotrack->transcription)) {
+        file_save_draft_area_files(
+            $videotrack->transcription,
+            $context->id,
+            'mod_videotrack',
+            'transcription',
+            0,
+            ['subdirs' => 0, 'maxfiles' => 1]
+        );
+    }
+
     if (!empty($videotrack->course)) {
         rebuild_course_cache($videotrack->course, true);
     }
@@ -963,6 +993,17 @@ function videotrack_update_instance($videotrack, $mform = null) {
         );
     }
 
+    if (isset($videotrack->transcription)) {
+        file_save_draft_area_files(
+            $videotrack->transcription,
+            $context->id,
+            'mod_videotrack',
+            'transcription',
+            0,
+            ['subdirs' => 0, 'maxfiles' => 1]
+        );
+    }
+
     if (!empty($videotrack->course)) {
         rebuild_course_cache($videotrack->course, true);
     }
@@ -991,6 +1032,7 @@ function videotrack_delete_instance($id) {
         $fs = get_file_storage();
         $fs->delete_area_files($context->id, 'mod_videotrack', 'video');
         $fs->delete_area_files($context->id, 'mod_videotrack', 'captions');
+        $fs->delete_area_files($context->id, 'mod_videotrack', 'transcription');
     }
 
     $DB->delete_records('videotrack', ['id' => $videotrack->id]);
@@ -1020,6 +1062,73 @@ function videotrack_convert_srt_to_vtt(string $srtcontent): string {
 }
 
 /**
+ * Normalizes plain-text transcription content from an uploaded .txt file into clean UTF-8 text.
+ *
+ * Caps input at 512 KB, strips UTF-8/UTF-16 BOMs, converts UTF-16 or Windows-1252 text to UTF-8,
+ * removes NUL bytes, and normalizes line endings.
+ *
+ * @param string $rawcontent Raw file content.
+ * @return string Clean UTF-8 plain-text transcription, or empty string if blank.
+ */
+function videotrack_prepare_transcription_text(string $rawcontent): string {
+    if ($rawcontent === '') {
+        return '';
+    }
+
+    // Cap raw input to 512 KB to avoid excessive memory usage on oversized uploads.
+    if (strlen($rawcontent) > 524288) {
+        $rawcontent = substr($rawcontent, 0, 524288);
+    }
+
+    $utf8bom = chr(0xEF) . chr(0xBB) . chr(0xBF);
+    $utf16bebom = chr(0xFE) . chr(0xFF);
+    $utf16lebom = chr(0xFF) . chr(0xFE);
+
+    if (strpos($rawcontent, $utf8bom) === 0) {
+        $rawcontent = substr($rawcontent, 3);
+    } else if (strpos($rawcontent, $utf16bebom) === 0) {
+        $rawcontent = substr($rawcontent, 2);
+        if (class_exists('core_text')) {
+            $rawcontent = core_text::convert($rawcontent, 'utf-16be', 'utf-8');
+        } else if (function_exists('iconv')) {
+            $converted = iconv('UTF-16BE', 'UTF-8//IGNORE', $rawcontent);
+            if ($converted !== false) {
+                $rawcontent = $converted;
+            }
+        }
+    } else if (strpos($rawcontent, $utf16lebom) === 0) {
+        $rawcontent = substr($rawcontent, 2);
+        if (class_exists('core_text')) {
+            $rawcontent = core_text::convert($rawcontent, 'utf-16le', 'utf-8');
+        } else if (function_exists('iconv')) {
+            $converted = iconv('UTF-16LE', 'UTF-8//IGNORE', $rawcontent);
+            if ($converted !== false) {
+                $rawcontent = $converted;
+            }
+        }
+    }
+
+    if (preg_match('//u', $rawcontent) !== 1) {
+        if (class_exists('core_text')) {
+            $rawcontent = core_text::convert($rawcontent, 'windows-1252', 'utf-8');
+        } else if (function_exists('iconv')) {
+            $converted = iconv('WINDOWS-1252', 'UTF-8//IGNORE', $rawcontent);
+            if ($converted !== false) {
+                $rawcontent = $converted;
+            }
+        }
+    }
+
+    $rawcontent = str_replace(chr(0), '', $rawcontent);
+    $cr = chr(13);
+    $lf = chr(10);
+    $rawcontent = str_replace([$cr . $lf, $cr], $lf, $rawcontent);
+    $rawcontent = (string)preg_replace('/\n{3,}/', $lf . $lf, $rawcontent);
+
+    return trim($rawcontent);
+}
+
+/**
  * Serves the files from the videotrack file areas.
  *
  * @param stdClass $course The course object.
@@ -1044,7 +1153,7 @@ function mod_videotrack_pluginfile($course, $cm, $context, $filearea, $args, $fo
     if (!has_capability('mod/videotrack:view', $context)) {
         return false;
     }
-    if (!in_array($filearea, ['video', 'captions'], true)) {
+    if (!in_array($filearea, ['video', 'captions', 'transcription'], true)) {
         return false;
     }
 

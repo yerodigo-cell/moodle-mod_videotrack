@@ -25,7 +25,7 @@
 defined('MOODLE_INTERNAL') || die();
 
 $string['accentcolor'] = 'Color de acento';
-$string['accentcolor_help'] = 'Ingresa un código de color hexadecimal (por ejemplo #0f6cbf) para personalizar la barra de progreso y los acentos del reproductor. Déjalo vacío o en #0ea5e9 para mantener el color azul original.';
+$string['accentcolor_help'] = 'Selecciona un color para personalizar la barra de progreso y los acentos del reproductor (el color azul predeterminado es #0ea5e9).';
 $string['backtocourse'] = 'Volver al curso';
 $string['captionsfile'] = 'Subtítulos (archivo VTT o SRT)';
 $string['captionsfile_help'] = 'Sube un archivo WebVTT (.vtt) o SubRip (.srt) para mostrar subtítulos cerrados en el reproductor de video.';
@@ -85,6 +85,9 @@ $string['student'] = 'Estudiante';
 $string['successmsg'] = '¡Felicidades! Has alcanzado el porcentaje requerido. Ya puedes continuar.';
 $string['targetpercent'] = 'Porcentaje requerido (%)';
 $string['targetpercent_help'] = 'El porcentaje del video que el estudiante debe ver para completar la actividad (por defecto 80%). Desmarca esta condición si quieres que el video sea libre y se pueda adelantar sin restricciones.';
+$string['transcription'] = 'Transcripción';
+$string['transcriptionfile'] = 'Transcripción (archivo TXT)';
+$string['transcriptionfile_help'] = 'Sube un archivo de texto plano (.txt) con la transcripción completa del video. Se mostrará debajo del reproductor dentro de una sección desplegable y accesible.';
 $string['videofile'] = 'Archivo de Video (Local)';
 $string['videofile_help'] = 'Sube tu archivo de video MP4 aquí. Nota: Si ingresas una URL externa arriba, tendrá prioridad sobre este archivo.';
 $string['videotrack:addinstance'] = 'Añadir un nuevo VideoTrack';

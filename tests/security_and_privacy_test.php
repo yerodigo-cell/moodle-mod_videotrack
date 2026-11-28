@@ -650,5 +650,69 @@ final class security_and_privacy_test extends provider_testcase {
         $this->setUser($student);
         $result = mod_videotrack_pluginfile($course, $cm, $context, 'video', [0, 'lecture.mp4'], false);
         $this->assertFalse($result);
+        $txresult = mod_videotrack_pluginfile($course, $cm, $context, 'transcription', [0, 'transcript.txt'], false);
+        $this->assertFalse($txresult);
+    }
+
+    /**
+     * Transcription helper normalizes encodings, template escapes HTML, and delete_instance cleans files.
+     */
+    public function test_transcription_text_normalization_xss_escaping_and_cleanup(): void {
+        global $OUTPUT, $PAGE;
+
+        $bom = chr(0xEF) . chr(0xBB) . chr(0xBF);
+        $raw = $bom . "Line one\r\n\r\n\r\n\r\nLine two\rLine three\0";
+        $this->assertSame("Line one\n\nLine two\nLine three", videotrack_prepare_transcription_text($raw));
+
+        $win1252 = 'Introducci' . chr(0xF3) . 'n al m' . chr(0xF3) . 'dulo';
+        $this->assertSame('Introducción al módulo', videotrack_prepare_transcription_text($win1252));
+        $this->assertSame('', videotrack_prepare_transcription_text("   \r\n\t  "));
+
+        [, $student, $videotrack, $cm] = $this->setup_activity();
+        $context = \context_module::instance($cm->id);
+        $this->setUser($student);
+
+        $fs = get_file_storage();
+        $filerecord = [
+            'contextid' => $context->id,
+            'component' => 'mod_videotrack',
+            'filearea' => 'transcription',
+            'itemid' => 0,
+            'filepath' => '/',
+            'filename' => 'transcript.txt',
+        ];
+        $xssraw = "First line\r\n<script>alert(1)</script>";
+        $storedfile = $fs->create_file_from_string($filerecord, $xssraw);
+        $prepared = videotrack_prepare_transcription_text($storedfile->get_content());
+
+        $PAGE->set_url('/mod/videotrack/view.php', ['id' => $cm->id]);
+        $PAGE->set_context($context);
+        $html = $OUTPUT->render_from_template('mod_videotrack/player', [
+            'cmid' => $cm->id,
+            'activityname' => 'Test Video',
+            'videourl' => 'https://example.com/video.mp4',
+            'hastranscription' => ($prepared !== ''),
+            'transcriptiontext' => $prepared,
+            'transcriptiontitle' => get_string('transcription', 'mod_videotrack'),
+        ]);
+
+        $this->assertStringContainsString('<details id="vt-transcription-details"', $html);
+        $this->assertStringContainsString('&lt;script&gt;alert(1)&lt;/script&gt;', $html);
+        $this->assertStringNotContainsString('<script>alert(1)</script>', $html);
+
+        videotrack_delete_instance($videotrack->id);
+        $this->assertTrue($fs->is_area_empty($context->id, 'mod_videotrack', 'transcription'));
+    }
+
+    /**
+     * Color picker helper expands shorthand hex values and falls back to #0ea5e9.
+     */
+    public function test_normalize_colorpicker_hex_handles_shorthand_and_defaults(): void {
+        $this->assertSame('#0ea5e9', videotrack_normalize_colorpicker_hex(''));
+        $this->assertSame('#0ea5e9', videotrack_normalize_colorpicker_hex(null));
+        $this->assertSame('#0ea5e9', videotrack_normalize_colorpicker_hex('not-a-color'));
+        $this->assertSame('#00aaff', videotrack_normalize_colorpicker_hex('#0AF'));
+        $this->assertSame('#0f6cbf', videotrack_normalize_colorpicker_hex('0F6CBF'));
+        $this->assertSame('#ec4899', videotrack_normalize_colorpicker_hex('#EC4899'));
     }
 }

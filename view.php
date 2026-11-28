@@ -114,6 +114,15 @@ foreach ($captionfiles as $cf) {
     }
 }
 
+$transcriptiontext = '';
+$transcriptionfiles = $fs->get_area_files($context->id, 'mod_videotrack', 'transcription', 0, 'sortorder', false);
+foreach ($transcriptionfiles as $tf) {
+    if (!$tf->is_directory()) {
+        $transcriptiontext = videotrack_prepare_transcription_text($tf->get_content());
+        break;
+    }
+}
+
 $manualtime = (int)($videotrack->manualtime ?? 0);
 $ismanualtrack = !empty($videotrack->isgdrive) && $manualtime > 0;
 $focusmode = !empty($videotrack->focusmode);
@@ -160,6 +169,9 @@ $templatecontext = [
     'videourl' => $videourl,
     'captionsurl' => $captionsurl,
     'hascaptions' => !empty($captionsurl),
+    'hastranscription' => ($transcriptiontext !== ''),
+    'transcriptiontext' => $transcriptiontext,
+    'transcriptiontitle' => get_string('transcription', 'mod_videotrack'),
     'isyoutube' => $isyoutube,
     'isgdrive' => $isgdrive,
     'focusmode' => $focusmode,

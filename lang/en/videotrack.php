@@ -25,7 +25,7 @@
 defined('MOODLE_INTERNAL') || die();
 
 $string['accentcolor'] = 'Accent colour';
-$string['accentcolor_help'] = 'Enter a hex colour code (for example #0f6cbf) to customize the progress bar and player highlights. Leave empty or keep #0ea5e9 to use the default sky-blue style.';
+$string['accentcolor_help'] = 'Select a colour to customize the progress bar and player highlights (the default sky-blue colour is #0ea5e9).';
 $string['backtocourse'] = 'Back to course';
 $string['captionsfile'] = 'Captions (VTT or SRT file)';
 $string['captionsfile_help'] = 'Upload a WebVTT (.vtt) or SubRip (.srt) file to display subtitles or captions on the video player.';
@@ -85,6 +85,9 @@ $string['student'] = 'Student';
 $string['successmsg'] = 'Congratulations! You have reached the required percentage. You may now continue.';
 $string['targetpercent'] = 'Required percentage (%)';
 $string['targetpercent_help'] = 'The percentage of the video the student must watch to complete the activity (default is 80%). Uncheck this condition if you want the video to be free and allow fast-forwarding without restrictions.';
+$string['transcription'] = 'Transcription';
+$string['transcriptionfile'] = 'Transcription (TXT file)';
+$string['transcriptionfile_help'] = 'Upload a plain text (.txt) file containing the full transcription of the video. It will be displayed below the player inside an accessible, collapsible section.';
 $string['videofile'] = 'Video File (Local)';
 $string['videofile_help'] = 'Upload your MP4 video file here. Note: If you enter an external URL above, it will be prioritized over this file.';
 $string['videotrack:addinstance'] = 'Add a new VideoTrack';

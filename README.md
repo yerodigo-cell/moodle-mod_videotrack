@@ -15,6 +15,7 @@
 * **Playback Control (No Forwarding):** Prevents students from skipping ahead past their furthest watched timestamp when a required completion percentage is active.
 * **Smart Streaming-Style Resume:** Remembers each student's exact playback position (`highesttime` and `highestpercent`) and displays a *"Resume from MM:SS"* overlay across sessions.
 * **Unified Subtitles & Captions (`CC`):** Built-in support for uploading **WebVTT (`.vtt`)** and **SubRip (`.srt`)** subtitle files, rendered uniformly across Chrome, Safari, Firefox, Edge, and mobile browsers.
+* **Accessible Video Transcription (`.txt` / `<details>`):** Teachers can upload a plain-text (`.txt`) transcription file rendered below the player inside a native, keyboard- and screen-reader-friendly HTML `<details>` accordion across all display modes.
 * **Interactive Emoji Reactions:** Students can react in real time using a floating emoji bar, placing visual reaction markers along the video timeline.
 * **Custom Accent Colour:** Teachers can customize the hex accent colour (default `#0ea5e9`) to match their institution or course branding across the progress bar, seek bar, buttons, and report badges.
 * **Server-Side Security & GDPR Privacy Compliance:**
@@ -31,11 +32,12 @@
 2. Click **Add an activity or resource** and select **VideoTrack**.
 3. Enter an **Activity name** and either paste a **Video URL (External)** or upload a **Video File (Local)**.
 4. *(Optional)* Upload a `.vtt` or `.srt` subtitle file under **Captions (VTT or SRT file)**.
+5. *(Optional)* Upload a `.txt` transcription file under **Transcription (TXT file)** to display a collapsible `<details>` transcription area below the player.
 
 ### 2. Configuring Display and Playback Options
 Under the **Display and playback** section:
 1. **Course page display:** Choose between *Standard activity page*, *Card on course page (opens player in popup)*, or *Player embedded directly on course page*.
-2. **Accent colour:** Enter any valid hex colour code (e.g., `#0f6cbf` or `#ec4899`), or leave `#0ea5e9` for the default sky-blue style.
+2. **Accent colour:** Select a colour using the native browser colour picker (defaults to `#0ea5e9`).
 3. **Focus mode:** Enable this checkbox if you want the video to automatically pause when the student leaves the active tab or window.
 
 ### 3. Setting Up Activity Completion Conditions
