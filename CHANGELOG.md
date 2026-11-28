@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.7.2] - 2026-11-28
+
+### Security & Validation Fixes
+* **Closes `GHSA-5f2h-pr35-63gr` (completes `mod_videotrack/VTRK-SEC-001` / Issue #9):** Removed the 50-point increment gate in `classes/external/save_progress.php` (`is_progress_plausible()`) so wall-clock and playback-time validation applies to every increment. Requires an initialized baseline, enforces per-step and cumulative session wall-clock bounds (`timecreated` and `timemodified`), blocks same-second bursts (`elapsed < 1s`), derives stored progress directly from `currenttime` via `compute_percent_from_time()` when `manualtime` is configured, and limits unknown-duration jumps to `25%` with advancing `currenttime` consistency checks.
+  * **Backing PHPUnit tests (`tests/security_and_privacy_test.php`):**
+    * `test_save_progress_rejects_negative_percent`
+    * `test_save_progress_rejects_percent_above_100`
+    * `test_save_progress_rejects_negative_currenttime`
+    * `test_save_progress_single_jump_to_100_stays_incomplete`
+    * `test_save_progress_two_step_50_100_with_zero_time_stays_incomplete`
+    * `test_save_progress_single_50_jump_with_target_50_stays_incomplete`
+    * `test_save_progress_rejects_rapid_burst_and_derives_percent_from_manualtime`
+    * `test_save_progress_incremental_playback_completes_activity`
+    * `test_save_progress_incremental_playback_completes_activity_unknown_duration`
+* **Closes `GHSA-99jq-26fw-j9jf` (`mod_videotrack/VTRK-SEC-003`):** Replaced substring matching (`strpos('drive.google.com')`) with strict HTTPS host parsing (`videotrack_is_gdrive_url()`) across `view.php` and `lib.php`, removed the automatic `100%` completion-on-load branch in `view.php` when `targetpercent > 0` (`videotrack_handle_view_progress()`), ensured Google Drive manual timer activities create an initial `0%` progress baseline on view, and added validation in `mod_form.php` requiring teachers using `https://drive.google.com` with a watch percentage requirement to enable manual tracking with a non-zero duration (or disable the percentage condition).
+  * **Backing PHPUnit tests (`tests/security_and_privacy_test.php`):**
+    * `test_gdrive_url_detection_requires_exact_https_host`
+    * `test_view_progress_does_not_complete_on_load_for_gdrive_substring_or_untracked_drive`
+* **Hardened Reactions Web Services (`save_reaction` & `get_reactions`):** Enforced a strict allowlist of the 9 supported reaction codes (`PARAM_ALPHA`), rejected negative `timeoffset` values, added per-user/per-video reaction caps and query limits, and filtered out invalid rows in `get_reactions` to prevent cross-user `invalid_response_exception` failures (`test_reactions_reject_unallowed_codes_and_negative_offsets_and_skip_corrupt_rows`).
+* **Strict URL Sanitization, `pluginfile` Capability Check & `postMessage` Origin Hardening:** Added `videotrack_sanitize_video_url()` (`http`/`https` without credentials) and `videotrack_extract_youtube_id()` (exact YouTube host + `/^[A-Za-z0-9_-]{11}$/`), enforced `has_capability('mod/videotrack:view')` in `mod_videotrack_pluginfile()` (`test_pluginfile_blocks_user_without_view_capability`), restricted `vt-resize` `postMessage` to same-origin (`window.location.origin`) with bounded heights, sanitized restored `.mbz` fields in `restore_videotrack_stepslib.php`, aligned report visibility links with `mod/videotrack:viewreport`, and removed GET-time database writes in `report.php`.
+
+### Playback, Compatibility & Build Updates (since `v1.7.1`)
+* **Moodle 4.2+ External API Compatibility:** Added `core_external` namespace support with fallback aliases to `externallib.php` for Moodle 4.1–5.x compatibility.
+* **Playback & Subtitle Refinements:** Prevented seeking bypass on page reload, ignored native Zoom captions inside HTML5 video containers, refined end-of-video `100%` completion rounding, and synchronized Moodle Grunt-compiled AMD bundles in `amd/build/`.
+
+---
+
 ## [1.7.1] - 2026-11-05
 
 ### Bug Fixes & UI Refinements
@@ -28,7 +55,7 @@ All notable changes to this project are documented in this file.
 * **Smart 100% Completion Rounding & Queued Saves:** Normalized progress at `>= 98%` (or within the last `1.2s` of playback) to `100%` and added a queued AJAX flush (`videotrackFlushProgress`) when pausing or closing the popup modal.
 
 ### Security, Privacy & Compatibility
-* **Closes `mod_videotrack/VTRK-SEC-001`:** Added strict server-side range validation (`0..100`) and wall-clock plausibility checks (`is_progress_plausible()`) in `classes/external/save_progress.php`.
+* **Initial `mod_videotrack/VTRK-SEC-001` Mitigation (Issue #9, fully closed in `1.7.2` via `GHSA-5f2h-pr35-63gr`):** Added strict server-side range validation (`0..100`) and single-jump plausibility checks (`is_progress_plausible()`) in `classes/external/save_progress.php`.
 * **Closes `mod_videotrack/VTRK-SEC-002`:** Enforced strict HTTPS host allowlist validation (`app.heygen.com`) via `parse_url()` in `lib.php`, disabled cURL redirects, and ensured URL resolution runs only on instance save/update.
 * **Closes `mod_videotrack/VTRK-PRIV-001`:** Added full Moodle Privacy API (`core_privacy`) coverage for `videotrack_reactions` (metadata, context/user discovery, export, and deletion) and cleaned up reaction records in `videotrack_delete_instance()`.
 * **Automated PHPUnit Test Suite:** Added 7 security and privacy regression tests in `tests/security_and_privacy_test.php`.

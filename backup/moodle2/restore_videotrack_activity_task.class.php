@@ -67,6 +67,8 @@ class restore_videotrack_activity_task extends restore_activity_task {
      */
     public static function define_decode_rules() {
         $rules = [];
+        $rules[] = new restore_decode_rule('VIDEOTRACKVIEWBYID', '/mod/videotrack/view.php?id=$1', 'course_module');
+        $rules[] = new restore_decode_rule('VIDEOTRACKINDEX', '/mod/videotrack/index.php?id=$1', 'course');
         return $rules;
     }
 

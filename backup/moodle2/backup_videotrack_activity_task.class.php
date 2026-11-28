@@ -87,7 +87,7 @@ class backup_videotrack_activity_task extends backup_activity_task {
      * @return array
      */
     public function get_fileareas() {
-        return ['intro', 'video'];
+        return ['intro', 'video', 'captions'];
     }
 
     /**

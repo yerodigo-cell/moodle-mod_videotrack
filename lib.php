@@ -139,17 +139,16 @@ function videotrack_resolve_subtile_thumb(stdClass $vt, int $cmid): array {
     }
 
     // 2. YouTube / YouTube Shorts URL.
-    $ytpattern = '%(?:youtube(?:-nocookie)?[.]com/(?:[^/]+/.+/|(?:v|e(?:mbed)?|shorts)/|.*[?&]v=)' .
-        '|youtu[.]be/)([^"&?/ ]{11})%i';
-    if (preg_match($ytpattern, $url, $m)) {
+    $ytid = videotrack_extract_youtube_id($url);
+    if ($ytid !== '') {
         return [
             'thumbtype' => 'image',
-            'thumburl' => 'https://i.ytimg.com/vi/' . $m[1] . '/hqdefault.jpg',
+            'thumburl' => 'https://i.ytimg.com/vi/' . $ytid . '/hqdefault.jpg',
         ];
     }
 
     // 3. Google Drive URL.
-    if (strpos($url, 'drive.google.com') !== false) {
+    if (videotrack_is_gdrive_url($url)) {
         $fileid = '';
         if (preg_match('#/file/d/([a-zA-Z0-9_-]+)#', $url, $m)) {
             $fileid = $m[1];
@@ -281,8 +280,9 @@ function videotrack_inject_course_js(int $courseid): void {
         $injected = true;
         $PAGE->requires->css(new moodle_url('/mod/videotrack/styles.css'));
 
-        $json = json_encode($items);
-        $preloadcss = json_encode(implode('', $preloadrules));
+        $jsonflags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
+        $json = json_encode($items, $jsonflags);
+        $preloadcss = json_encode(implode('', $preloadrules), $jsonflags);
 
         $js = '(function(){' .
             'window.vtCourseItems=' . $json . ';' .
@@ -294,9 +294,14 @@ function videotrack_inject_course_js(int $courseid): void {
             'document.head.appendChild(stEl);' .
             '}' .
             'window.addEventListener("message",function(e){' .
+            'if(e.origin!==window.location.origin)return;' .
             'if(e.data&&e.data.type==="vt-resize"){' .
-            'var f=document.getElementById("vt-inline-iframe-"+e.data.cmid);' .
-            'if(f&&e.data.height>200){f.style.height=e.data.height+"px";}' .
+            'var cid=parseInt(e.data.cmid,10);' .
+            'var h=Number(e.data.height);' .
+            'var f=cid>0?document.getElementById("vt-inline-iframe-"+cid):null;' .
+            'if(f&&e.source===f.contentWindow&&isFinite(h)&&h>200){' .
+            'f.style.height=Math.min(2500,Math.ceil(h))+"px";' .
+            '}' .
             '}' .
             '},false);' .
             'window.videotrackClosePopup=function(){' .
@@ -563,13 +568,102 @@ function videotrack_extend_navigation_course($navigation, $course, $context) {
 }
 
 /**
+ * Sanitizes an external video URL, allowing only valid HTTP/HTTPS URLs without embedded credentials.
+ *
+ * @param string|null $url Raw URL string.
+ * @return string Cleaned URL or empty string if invalid.
+ */
+function videotrack_sanitize_video_url(?string $url): string {
+    $url = trim((string)$url);
+    if ($url === '') {
+        return '';
+    }
+    $cleaned = clean_param($url, PARAM_URL);
+    if ($cleaned === '') {
+        return '';
+    }
+    $parts = parse_url($cleaned);
+    if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host']) || !empty($parts['user'])) {
+        return '';
+    }
+    if (!in_array(strtolower($parts['scheme']), ['http', 'https'], true)) {
+        return '';
+    }
+    return $cleaned;
+}
+
+/**
+ * Extracts a validated 11-character YouTube video ID only when the URL host is an official YouTube domain.
+ *
+ * @param string $url The video URL to inspect.
+ * @return string Validated 11-character YouTube ID, or empty string if not a valid YouTube URL.
+ */
+function videotrack_extract_youtube_id(string $url): string {
+    $parts = parse_url(trim($url));
+    if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host']) || !empty($parts['user'])) {
+        return '';
+    }
+    if (!in_array(strtolower($parts['scheme']), ['http', 'https'], true)) {
+        return '';
+    }
+
+    $host = strtolower($parts['host']);
+    $ythosts = [
+        'youtube.com',
+        'www.youtube.com',
+        'm.youtube.com',
+        'youtube-nocookie.com',
+        'www.youtube-nocookie.com',
+    ];
+    $shortlinkhosts = ['youtu.be', 'www.youtu.be'];
+
+    if (!in_array($host, $ythosts, true) && !in_array($host, $shortlinkhosts, true)) {
+        return '';
+    }
+
+    $path = $parts['path'] ?? '';
+    $query = $parts['query'] ?? '';
+    $ytid = '';
+
+    if ($query !== '' && in_array($host, $ythosts, true)) {
+        parse_str($query, $params);
+        if (isset($params['v']) && is_string($params['v'])) {
+            $ytid = $params['v'];
+        }
+    }
+
+    if ($ytid === '' && $path !== '' && in_array($host, $ythosts, true)) {
+        $pathparts = explode('/', trim($path, '/'));
+        foreach ($pathparts as $index => $part) {
+            if (in_array(strtolower($part), ['shorts', 'embed', 'v', 'live'], true)) {
+                if (isset($pathparts[$index + 1])) {
+                    $ytid = $pathparts[$index + 1];
+                    break;
+                }
+            }
+        }
+    }
+
+    if ($ytid === '' && $path !== '' && in_array($host, $shortlinkhosts, true)) {
+        $segments = explode('/', trim($path, '/'));
+        $ytid = $segments[0] ?? '';
+    }
+
+    if (preg_match('/^[A-Za-z0-9_-]{11}$/', $ytid)) {
+        return $ytid;
+    }
+
+    return '';
+}
+
+/**
  * Checks whether a URL belongs strictly to an allowed HTTPS HeyGen host.
  *
  * @param string $url The URL to validate.
  * @return bool True if the URL uses HTTPS and its host is on the allowlist.
  */
 function videotrack_is_allowed_heygen_url(string $url): bool {
-    $parts = parse_url($url);
+    $parts = parse_url(trim($url));
     if (!is_array($parts)) {
         return false;
     }
@@ -577,8 +671,101 @@ function videotrack_is_allowed_heygen_url(string $url): bool {
     $allowed = ['app.heygen.com'];
     return !empty($parts['scheme'])
         && strtolower($parts['scheme']) === 'https'
+        && empty($parts['user'])
+        && (empty($parts['port']) || (int)$parts['port'] === 443)
         && !empty($parts['host'])
         && in_array(strtolower($parts['host']), $allowed, true);
+}
+
+/**
+ * Checks whether a URL belongs strictly to an HTTPS Google Drive host.
+ *
+ * @param string $url The URL to validate.
+ * @return bool True if the URL uses HTTPS and its host is exactly drive.google.com.
+ */
+function videotrack_is_gdrive_url(string $url): bool {
+    $parts = parse_url(trim($url));
+    if (!is_array($parts)) {
+        return false;
+    }
+
+    return !empty($parts['scheme'])
+        && strtolower($parts['scheme']) === 'https'
+        && empty($parts['user'])
+        && (empty($parts['port']) || (int)$parts['port'] === 443)
+        && !empty($parts['host'])
+        && strtolower($parts['host']) === 'drive.google.com';
+}
+
+/**
+ * Initializes or refreshes a user's progress baseline on activity view and updates Moodle view completion.
+ *
+ * Never fabricates 100% progress or marks an activity with a positive targetpercent complete on page load.
+ *
+ * @param stdClass $videotrack The videotrack activity record.
+ * @param stdClass $course The course record.
+ * @param stdClass|cm_info $cm The course module object.
+ * @param int $userid The viewing user ID.
+ * @param bool $isgdrive Whether the resolved video URL is a strict HTTPS Google Drive host.
+ * @param int|null $now Optional timestamp override for testing.
+ * @return stdClass|null The user's videotrack_progress record, or null when no tracked baseline applies.
+ */
+function videotrack_handle_view_progress(
+    stdClass $videotrack,
+    stdClass $course,
+    $cm,
+    int $userid,
+    bool $isgdrive,
+    ?int $now = null
+): ?stdClass {
+    global $CFG, $DB;
+
+    $now = $now ?? time();
+    $manualtime = (int)($videotrack->manualtime ?? 0);
+    $ismanualtrack = !empty($videotrack->isgdrive) && $manualtime > 0;
+    $istracked = (!$isgdrive || $ismanualtrack);
+
+    $progress = $DB->get_record('videotrack_progress', [
+        'videotrackid' => $videotrack->id,
+        'userid' => $userid,
+    ]);
+
+    if ($istracked) {
+        if (!$progress) {
+            $progress = new stdClass();
+            $progress->videotrackid = $videotrack->id;
+            $progress->userid = $userid;
+            $progress->highestpercent = 0;
+            $progress->highesttime = 0;
+            $progress->iscompleted = 0;
+            $progress->timecreated = $now;
+            $progress->timemodified = $now;
+            $progress->id = $DB->insert_record('videotrack_progress', $progress);
+        } else if (
+            (int)$progress->highestpercent === 0
+            && (int)($progress->highesttime ?? 0) === 0
+            && empty($progress->iscompleted)
+        ) {
+            // Refresh start timestamps for untouched baselines so stale 0% rows cannot be pre-aged.
+            $progress->timecreated = $now;
+            $progress->timemodified = $now;
+            $DB->update_record('videotrack_progress', $progress);
+        }
+    }
+
+    $isfree = ((int)$videotrack->targetpercent <= 0);
+    $iscompleted = $progress ? !empty($progress->iscompleted) : false;
+
+    require_once($CFG->libdir . '/completionlib.php');
+    $completion = new completion_info($course);
+    if ($completion->is_enabled($cm)) {
+        $completion->set_module_viewed($cm);
+        if ($iscompleted || $isfree) {
+            $completion->update_state($cm, COMPLETION_COMPLETE, $userid);
+        }
+    }
+
+    return $progress ?: null;
 }
 
 /**
@@ -625,9 +812,13 @@ function videotrack_extract_heygen_url($url, ?curl $curlclient = null) {
  * @return string The processed URL
  */
 function videotrack_process_video_url($url) {
+    $url = videotrack_sanitize_video_url((string)$url);
+    if ($url === '') {
+        return '';
+    }
     $url = videotrack_extract_heygen_url($url);
 
-    if (strpos($url, 'drive.google.com') !== false) {
+    if (videotrack_is_gdrive_url($url)) {
         $fileid = '';
         if (preg_match('#/file/d/([a-zA-Z0-9_-]+)#', $url, $matches)) {
             $fileid = $matches[1];
@@ -845,6 +1036,9 @@ function mod_videotrack_pluginfile($course, $cm, $context, $filearea, $args, $fo
         return false;
     }
     require_login($course, true, $cm);
+    if (!has_capability('mod/videotrack:view', $context)) {
+        return false;
+    }
     if (!in_array($filearea, ['video', 'captions'], true)) {
         return false;
     }
@@ -1112,7 +1306,7 @@ function videotrack_extend_settings_navigation(settings_navigation $settingsnav,
     }
 
     $context = context_module::instance($cm->id);
-    if (has_capability('moodle/course:manageactivities', $context)) {
+    if (has_capability('mod/videotrack:viewreport', $context)) {
         $url = new moodle_url('/mod/videotrack/report.php', ['id' => $cm->id]);
 
         $reportnode = $node->add(

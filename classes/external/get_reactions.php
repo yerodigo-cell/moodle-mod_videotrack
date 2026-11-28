@@ -48,6 +48,11 @@ if (!class_exists(external_api::class)) {
  */
 class get_reactions extends external_api {
     /**
+     * Maximum number of reaction markers returned per request.
+     */
+    public const MAX_REACTIONS_RETURNED = 500;
+
+    /**
      * Returns description of method parameters
      *
      * @return external_function_parameters
@@ -83,16 +88,21 @@ class get_reactions extends external_api {
         $records = $DB->get_records(
             'videotrack_reactions',
             ['videotrackid' => $videotrack->id],
-            'timeoffset ASC',
-            'id, reaction, timeoffset'
+            'timeoffset ASC, id ASC',
+            'id, reaction, timeoffset',
+            0,
+            self::MAX_REACTIONS_RETURNED
         );
 
         $reactions = [];
         foreach ($records as $record) {
+            if (!in_array($record->reaction, save_reaction::ALLOWED_REACTIONS, true) || (int)$record->timeoffset < 0) {
+                continue;
+            }
             $reactions[] = [
-                'id' => $record->id,
+                'id' => (int)$record->id,
                 'reaction' => $record->reaction,
-                'timeoffset' => $record->timeoffset,
+                'timeoffset' => (int)$record->timeoffset,
             ];
         }
 

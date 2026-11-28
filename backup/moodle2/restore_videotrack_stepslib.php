@@ -48,16 +48,19 @@ class restore_videotrack_activity_structure_step extends restore_activity_struct
      * @param array $data The data to process.
      */
     protected function process_videotrack($data) {
-        global $DB;
+        global $CFG, $DB;
+        require_once($CFG->dirroot . '/mod/videotrack/lib.php');
+
         $data = (object)$data;
-        $oldid = $data->id;
 
         $data->course = $this->get_courseid();
-        $data->isgdrive = isset($data->isgdrive) ? (int)$data->isgdrive : 0;
-        $data->manualtime = isset($data->manualtime) ? (int)$data->manualtime : 0;
-        $data->focusmode = isset($data->focusmode) ? (int)$data->focusmode : 0;
-        $data->accentcolor = isset($data->accentcolor) ? (string)$data->accentcolor : '';
-        $data->displaymode = isset($data->displaymode) ? (int)$data->displaymode : 0;
+        $data->videourl = videotrack_sanitize_video_url($data->videourl ?? '');
+        $data->targetpercent = isset($data->targetpercent) ? max(0, min(100, (int)$data->targetpercent)) : 80;
+        $data->isgdrive = !empty($data->isgdrive) ? 1 : 0;
+        $data->manualtime = isset($data->manualtime) ? max(0, (int)$data->manualtime) : 0;
+        $data->focusmode = !empty($data->focusmode) ? 1 : 0;
+        $data->accentcolor = videotrack_sanitize_accentcolor($data->accentcolor ?? '');
+        $data->displaymode = isset($data->displaymode) ? max(0, min(2, (int)$data->displaymode)) : 0;
         $data->timecreated = $this->apply_date_offset($data->timecreated);
         $data->timemodified = $this->apply_date_offset($data->timemodified);
 

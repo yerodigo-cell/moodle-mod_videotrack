@@ -29,6 +29,7 @@ use core_external\external_api;
 use core_external\external_function_parameters;
 use core_external\external_single_structure;
 use core_external\external_value;
+use invalid_parameter_exception;
 use stdClass;
 
 defined('MOODLE_INTERNAL') || die();
@@ -47,6 +48,26 @@ if (!class_exists(external_api::class)) {
  */
 class save_reaction extends external_api {
     /**
+     * Strict allowlist of supported reaction codes.
+     */
+    public const ALLOWED_REACTIONS = [
+        'like',
+        'heart',
+        'laugh',
+        'wow',
+        'clap',
+        'ok',
+        'raisedhands',
+        'thinking',
+        'rocket',
+    ];
+
+    /**
+     * Maximum number of stored reactions per user per video instance to prevent table flooding.
+     */
+    public const MAX_USER_REACTIONS_PER_VIDEO = 100;
+
+    /**
      * Returns description of method parameters
      *
      * @return external_function_parameters
@@ -54,7 +75,7 @@ class save_reaction extends external_api {
     public static function execute_parameters() {
         return new external_function_parameters([
             'cmid' => new external_value(PARAM_INT, 'The course module ID.'),
-            'reaction' => new external_value(PARAM_ALPHANUMEXT, 'The reaction code (e.g. heart, like).'),
+            'reaction' => new external_value(PARAM_ALPHA, 'The reaction code (e.g. heart, like).'),
             'timeoffset' => new external_value(PARAM_INT, 'The time offset in seconds where the reaction occurred.'),
         ]);
     }
@@ -80,12 +101,30 @@ class save_reaction extends external_api {
         $reaction = $params['reaction'];
         $timeoffset = $params['timeoffset'];
 
+        if (!in_array($reaction, self::ALLOWED_REACTIONS, true)) {
+            throw new invalid_parameter_exception('Invalid reaction code.');
+        }
+        if ($timeoffset < 0) {
+            throw new invalid_parameter_exception('Reaction time offset out of range.');
+        }
+
         $cm = get_coursemodule_from_id('videotrack', $cmid, 0, false, MUST_EXIST);
         $videotrack = $DB->get_record('videotrack', ['id' => $cm->instance], 'id', MUST_EXIST);
 
         $context = context_module::instance($cm->id);
         self::validate_context($context);
         require_capability('mod/videotrack:view', $context);
+
+        $usercount = $DB->count_records('videotrack_reactions', [
+            'videotrackid' => $videotrack->id,
+            'userid' => $USER->id,
+        ]);
+        if ($usercount >= self::MAX_USER_REACTIONS_PER_VIDEO) {
+            return [
+                'success' => false,
+                'reactionid' => 0,
+            ];
+        }
 
         // Save the reaction.
         $record = new stdClass();

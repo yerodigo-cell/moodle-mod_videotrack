@@ -18,7 +18,8 @@
  * Security and privacy regression tests for mod_videotrack.
  *
  * Covers:
- * - mod_videotrack/VTRK-SEC-001 (progress range and server-side plausibility checks)
+ * - GHSA-5f2h-pr35-63gr / VTRK-SEC-001 (progress range and per-increment plausibility checks)
+ * - GHSA-99jq-26fw-j9jf / VTRK-SEC-003 (strict Google Drive HTTPS host check and no load completion)
  * - mod_videotrack/VTRK-SEC-002 (strict HeyGen HTTPS host allowlist)
  * - mod_videotrack/VTRK-PRIV-001 (Privacy API and activity deletion coverage for reactions)
  *
@@ -37,6 +38,7 @@ use core_privacy\local\request\userlist;
 use core_privacy\local\request\writer;
 use core_privacy\tests\provider_testcase;
 use invalid_parameter_exception;
+use mod_videotrack\external\get_reactions;
 use mod_videotrack\external\save_progress;
 use mod_videotrack\external\save_reaction;
 use mod_videotrack\privacy\provider;
@@ -49,22 +51,21 @@ require_once($CFG->dirroot . '/mod/videotrack/lib.php');
 /**
  * Security and privacy tests for mod_videotrack.
  *
+ * @covers \mod_videotrack\external\get_reactions
  * @covers \mod_videotrack\external\save_progress
+ * @covers \mod_videotrack\external\save_reaction
  * @covers \mod_videotrack\privacy\provider
  */
 final class security_and_privacy_test extends provider_testcase {
     /**
-     * Helper to create a course, enrolled student and VideoTrack activity.
+     * Helper to insert a VideoTrack activity into an existing course.
      *
+     * @param \stdClass $course Course object.
      * @param array $options Activity options.
-     * @return array [$course, $student, $videotrack, $cm]
+     * @return array [$videotrack, $cm]
      */
-    private function setup_activity(array $options = []): array {
+    private function create_videotrack_in_course(\stdClass $course, array $options = []): array {
         global $DB;
-
-        $this->resetAfterTest(true);
-        $course = $this->getDataGenerator()->create_course(['enablecompletion' => 1]);
-        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
 
         $now = time();
         $record = (object) array_merge([
@@ -96,6 +97,21 @@ final class security_and_privacy_test extends provider_testcase {
         course_add_cm_to_section($course->id, $cm->id, 0);
 
         $cm = get_coursemodule_from_id('videotrack', $cm->id, 0, false, MUST_EXIST);
+        return [$record, $cm];
+    }
+
+    /**
+     * Helper to create a course, enrolled student and VideoTrack activity.
+     *
+     * @param array $options Activity options.
+     * @return array [$course, $student, $videotrack, $cm]
+     */
+    private function setup_activity(array $options = []): array {
+        $this->resetAfterTest(true);
+        $course = $this->getDataGenerator()->create_course(['enablecompletion' => 1]);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+
+        [$record, $cm] = $this->create_videotrack_in_course($course, $options);
         return [$course, $student, $record, $cm];
     }
 
@@ -119,6 +135,17 @@ final class security_and_privacy_test extends provider_testcase {
 
         $this->expectException(invalid_parameter_exception::class);
         save_progress::execute($cm->id, 101, 0);
+    }
+
+    /**
+     * VTRK-SEC-001: Rejects negative currenttime (-1) with invalid_parameter_exception.
+     */
+    public function test_save_progress_rejects_negative_currenttime(): void {
+        [, $student, , $cm] = $this->setup_activity();
+        $this->setUser($student);
+
+        $this->expectException(invalid_parameter_exception::class);
+        save_progress::execute($cm->id, 10, -1);
     }
 
     /**
@@ -150,36 +177,291 @@ final class security_and_privacy_test extends provider_testcase {
     }
 
     /**
-     * VTRK-SEC-001: Normal incremental playback sequence completes the activity.
+     * VTRK-SEC-001: Sending 50% then 100% with currenttime=0 stays incomplete with and without manualtime.
+     */
+    public function test_save_progress_two_step_50_100_with_zero_time_stays_incomplete(): void {
+        global $DB;
+
+        $this->resetAfterTest(true);
+        $course = $this->getDataGenerator()->create_course(['enablecompletion' => 1]);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->setUser($student);
+        $completion = new \completion_info($course);
+
+        foreach ([0, 600] as $manualtime) {
+            [$videotrack, $cm] = $this->create_videotrack_in_course($course, [
+                'targetpercent' => 80,
+                'manualtime' => $manualtime,
+            ]);
+
+            $res1 = save_progress::execute($cm->id, 50, 0);
+            $this->assertFalse($res1['success']);
+
+            $res2 = save_progress::execute($cm->id, 100, 0);
+            $this->assertFalse($res2['success']);
+
+            // Even after waiting 60 seconds, 50% / 100% with currenttime=0 must still be rejected.
+            $progress = $DB->get_record('videotrack_progress', [
+                'videotrackid' => $videotrack->id,
+                'userid' => $student->id,
+            ], '*', MUST_EXIST);
+            $progress->timecreated -= 60;
+            $progress->timemodified -= 60;
+            $DB->update_record('videotrack_progress', $progress);
+
+            $res3 = save_progress::execute($cm->id, 50, 0);
+            $this->assertFalse($res3['success']);
+
+            $res4 = save_progress::execute($cm->id, 100, 0);
+            $this->assertFalse($res4['success']);
+
+            $updated = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
+            $this->assertEquals(0, (int)$updated->iscompleted);
+            $this->assertEquals(0, (int)$updated->highestpercent);
+
+            $compdata = $completion->get_data($cm, false, $student->id);
+            $this->assertEquals(COMPLETION_INCOMPLETE, (int)$compdata->completionstate);
+        }
+    }
+
+    /**
+     * VTRK-SEC-001: A single 50% report when targetpercent is 50 must not complete the activity.
+     */
+    public function test_save_progress_single_50_jump_with_target_50_stays_incomplete(): void {
+        global $DB;
+
+        [$course, $student, $videotrack, $cm] = $this->setup_activity([
+            'targetpercent' => 50,
+            'manualtime' => 600,
+        ]);
+        $this->setUser($student);
+
+        $res = save_progress::execute($cm->id, 50, 0);
+        $this->assertFalse($res['success']);
+
+        $progress = $DB->get_record('videotrack_progress', [
+            'videotrackid' => $videotrack->id,
+            'userid' => $student->id,
+        ], '*', MUST_EXIST);
+        $this->assertEquals(0, (int)$progress->iscompleted);
+        $this->assertEquals(0, (int)$progress->highestpercent);
+
+        $completion = new \completion_info($course);
+        $compdata = $completion->get_data($cm, false, $student->id);
+        $this->assertEquals(COMPLETION_INCOMPLETE, (int)$compdata->completionstate);
+    }
+
+    /**
+     * VTRK-SEC-001: Rejects same-second bursts and derives stored percent from accepted playback time.
+     */
+    public function test_save_progress_rejects_rapid_burst_and_derives_percent_from_manualtime(): void {
+        global $DB;
+
+        [, $student, $videotrack, $cm] = $this->setup_activity([
+            'targetpercent' => 80,
+            'manualtime' => 600,
+        ]);
+        $this->setUser($student);
+
+        // Initialize baseline at 0% / 0s.
+        $initres = save_progress::execute($cm->id, 0, 0);
+        $this->assertTrue($initres['success']);
+
+        // Immediate same-second report (elapsed < 1s) must be rejected.
+        $burstres = save_progress::execute($cm->id, 5, 30);
+        $this->assertFalse($burstres['success']);
+
+        $progress = $DB->get_record('videotrack_progress', [
+            'videotrackid' => $videotrack->id,
+            'userid' => $student->id,
+        ], '*', MUST_EXIST);
+        $progress->timecreated -= 60;
+        $progress->timemodified -= 60;
+        $DB->update_record('videotrack_progress', $progress);
+
+        // Claiming 80% when currenttime=60s (10% of 600s) must be rejected.
+        $inflatedres = save_progress::execute($cm->id, 80, 60);
+        $this->assertFalse($inflatedres['success']);
+
+        // Slightly rounded client percent (15% vs 10% derived) stores the server-derived 10%.
+        $validres = save_progress::execute($cm->id, 15, 60);
+        $this->assertTrue($validres['success']);
+
+        $updated = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
+        $this->assertEquals(10, (int)$updated->highestpercent);
+        $this->assertEquals(60, (int)$updated->highesttime);
+        $this->assertEquals(0, (int)$updated->iscompleted);
+    }
+
+    /**
+     * VTRK-SEC-001: Normal incremental playback sequence completes the activity when duration is configured.
      */
     public function test_save_progress_incremental_playback_completes_activity(): void {
         global $DB;
 
-        [, $student, $videotrack, $cm] = $this->setup_activity([
+        [$course, $student, $videotrack, $cm] = $this->setup_activity([
             'targetpercent' => 80,
             'manualtime' => 20,
         ]);
         $this->setUser($student);
 
-        // Step 1: 40% watched.
-        $res1 = save_progress::execute($cm->id, 40, 8);
-        $this->assertTrue($res1['success']);
+        // Initialize baseline at 0% / 0s and simulate 10 seconds elapsed.
+        $initres = save_progress::execute($cm->id, 0, 0);
+        $this->assertTrue($initres['success']);
 
-        // Simulate 10 seconds of wall-clock time passing before the next report.
         $progress = $DB->get_record('videotrack_progress', [
             'videotrackid' => $videotrack->id,
             'userid' => $student->id,
         ], '*', MUST_EXIST);
+        $progress->timecreated -= 10;
         $progress->timemodified -= 10;
         $DB->update_record('videotrack_progress', $progress);
 
-        // Step 2: 80% watched (40% delta over 10s elapsed on a 20s video is plausible).
+        // Step 1: 40% watched (8s on a 20s video).
+        $res1 = save_progress::execute($cm->id, 40, 8);
+        $this->assertTrue($res1['success']);
+
+        // Simulate 10 more seconds of wall-clock time before the next report.
+        $progress = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
+        $progress->timecreated -= 10;
+        $progress->timemodified -= 10;
+        $DB->update_record('videotrack_progress', $progress);
+
+        // Step 2: 80% watched (16s on a 20s video after 20s total elapsed).
         $res2 = save_progress::execute($cm->id, 80, 16);
         $this->assertTrue($res2['success']);
 
         $updated = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
         $this->assertEquals(1, (int)$updated->iscompleted);
         $this->assertEquals(80, (int)$updated->highestpercent);
+
+        $completion = new \completion_info($course);
+        $compdata = $completion->get_data($cm, false, $student->id);
+        $this->assertEquals(COMPLETION_COMPLETE, (int)$compdata->completionstate);
+    }
+
+    /**
+     * VTRK-SEC-001: Realistic incremental playback completes the activity when duration is unknown (manualtime=0).
+     */
+    public function test_save_progress_incremental_playback_completes_activity_unknown_duration(): void {
+        global $DB;
+
+        [$course, $student, $videotrack, $cm] = $this->setup_activity([
+            'targetpercent' => 80,
+            'manualtime' => 0,
+        ]);
+        $this->setUser($student);
+
+        $initres = save_progress::execute($cm->id, 0, 0);
+        $this->assertTrue($initres['success']);
+
+        $progress = $DB->get_record('videotrack_progress', [
+            'videotrackid' => $videotrack->id,
+            'userid' => $student->id,
+        ], '*', MUST_EXIST);
+
+        foreach ([20, 40, 60, 80] as $step) {
+            $progress = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
+            $progress->timecreated -= 20;
+            $progress->timemodified -= 20;
+            $DB->update_record('videotrack_progress', $progress);
+
+            $res = save_progress::execute($cm->id, $step, $step);
+            $this->assertTrue($res['success']);
+        }
+
+        $updated = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
+        $this->assertEquals(1, (int)$updated->iscompleted);
+        $this->assertEquals(80, (int)$updated->highestpercent);
+
+        $completion = new \completion_info($course);
+        $compdata = $completion->get_data($cm, false, $student->id);
+        $this->assertEquals(COMPLETION_COMPLETE, (int)$compdata->completionstate);
+    }
+
+    /**
+     * VTRK-SEC-003: Google Drive detection requires exact HTTPS drive.google.com host, not substring matches.
+     */
+    public function test_gdrive_url_detection_requires_exact_https_host(): void {
+        $untrusted = [
+            'https://www.youtube.com/watch?v=dQw4w9WgXcQ&ref=drive.google.com',
+            'https://evil.example.com/drive.google.com/file',
+            'https://evil.example.com/#drive.google.com',
+            'https://drive.google.com.evil.com/file/d/abc/view',
+            'http://drive.google.com/file/d/abc/view',
+        ];
+
+        foreach ($untrusted as $url) {
+            $this->assertFalse(videotrack_is_gdrive_url($url));
+        }
+
+        $this->assertTrue(videotrack_is_gdrive_url('https://drive.google.com/file/d/abc/view'));
+        $this->assertTrue(videotrack_is_gdrive_url('https://drive.google.com/open?id=abc123'));
+    }
+
+    /**
+     * VTRK-SEC-003: Opening an activity must never auto-complete on load when targetpercent > 0.
+     */
+    public function test_view_progress_does_not_complete_on_load_for_gdrive_substring_or_untracked_drive(): void {
+        global $DB;
+
+        $this->resetAfterTest(true);
+        $course = $this->getDataGenerator()->create_course(['enablecompletion' => 1]);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->setUser($student);
+        $completion = new \completion_info($course);
+
+        // Activity A: YouTube URL with drive.google.com only in query string, targetpercent 80.
+        [$vta, $cma] = $this->create_videotrack_in_course($course, [
+            'videourl' => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&ref=drive.google.com',
+            'targetpercent' => 80,
+            'isgdrive' => 0,
+            'manualtime' => 0,
+        ]);
+        $proga = videotrack_handle_view_progress($vta, $course, $cma, (int)$student->id, videotrack_is_gdrive_url($vta->videourl));
+        $this->assertNotNull($proga);
+        $this->assertEquals(0, (int)$proga->highestpercent);
+        $this->assertEquals(0, (int)$proga->iscompleted);
+        $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cma, false, $student->id)->completionstate);
+
+        // Activity B: Real Google Drive URL with targetpercent 80 and manual tracking disabled.
+        [$vtb, $cmb] = $this->create_videotrack_in_course($course, [
+            'videourl' => 'https://drive.google.com/file/d/abc/view',
+            'targetpercent' => 80,
+            'isgdrive' => 0,
+            'manualtime' => 0,
+        ]);
+        $progb = videotrack_handle_view_progress($vtb, $course, $cmb, (int)$student->id, videotrack_is_gdrive_url($vtb->videourl));
+        $this->assertNull($progb);
+        $this->assertFalse($DB->record_exists('videotrack_progress', [
+            'videotrackid' => $vtb->id,
+            'userid' => $student->id,
+        ]));
+        $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cmb, false, $student->id)->completionstate);
+
+        // Activity C: Real Google Drive URL with manual tracking enabled (manualtime=600) creates a 0% baseline.
+        [$vtc, $cmc] = $this->create_videotrack_in_course($course, [
+            'videourl' => 'https://drive.google.com/file/d/abc/view',
+            'targetpercent' => 80,
+            'isgdrive' => 1,
+            'manualtime' => 600,
+        ]);
+        $progc = videotrack_handle_view_progress($vtc, $course, $cmc, (int)$student->id, videotrack_is_gdrive_url($vtc->videourl));
+        $this->assertNotNull($progc);
+        $this->assertEquals(0, (int)$progc->highestpercent);
+        $this->assertEquals(0, (int)$progc->highesttime);
+        $this->assertEquals(0, (int)$progc->iscompleted);
+        $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cmc, false, $student->id)->completionstate);
+
+        // Activity D: Real Google Drive URL with targetpercent=0 (free / view-only mode) completes on view.
+        [$vtd, $cmd] = $this->create_videotrack_in_course($course, [
+            'videourl' => 'https://drive.google.com/file/d/abc/view',
+            'targetpercent' => 0,
+            'isgdrive' => 0,
+            'manualtime' => 0,
+        ]);
+        videotrack_handle_view_progress($vtd, $course, $cmd, (int)$student->id, videotrack_is_gdrive_url($vtd->videourl));
+        $this->assertEquals(COMPLETION_COMPLETE, (int)$completion->get_data($cmd, false, $student->id)->completionstate);
     }
 
     /**
@@ -284,5 +566,89 @@ final class security_and_privacy_test extends provider_testcase {
         $this->assertEquals(1, $DB->count_records('videotrack_reactions', ['videotrackid' => $videotrack->id]));
         videotrack_delete_instance($videotrack->id);
         $this->assertEquals(0, $DB->count_records('videotrack_reactions', ['videotrackid' => $videotrack->id]));
+    }
+
+    /**
+     * VTRK-SEC-004: Reactions API rejects non-allowlisted codes and negative offsets, and skips corrupt DB rows.
+     */
+    public function test_reactions_reject_unallowed_codes_and_negative_offsets_and_skip_corrupt_rows(): void {
+        global $DB;
+
+        [, $student, $videotrack, $cm] = $this->setup_activity();
+        $this->setUser($student);
+
+        foreach (['123', 'like_1', 'invalidcode'] as $badcode) {
+            try {
+                save_reaction::execute($cm->id, $badcode, 10);
+                $this->fail('Expected invalid_parameter_exception for reaction: ' . $badcode);
+            } catch (invalid_parameter_exception $e) {
+                $this->assertNotEmpty($e->getMessage());
+            }
+        }
+
+        try {
+            save_reaction::execute($cm->id, 'heart', -5);
+            $this->fail('Expected invalid_parameter_exception for negative timeoffset.');
+        } catch (invalid_parameter_exception $e) {
+            $this->assertNotEmpty($e->getMessage());
+        }
+
+        // Insert a legacy/corrupt row directly and ensure get_reactions filters it out safely.
+        $DB->insert_record('videotrack_reactions', (object) [
+            'videotrackid' => $videotrack->id,
+            'userid' => $student->id,
+            'reaction' => '123',
+            'timeoffset' => 10,
+            'timecreated' => time(),
+        ]);
+        save_reaction::execute($cm->id, 'rocket', 12);
+
+        $res = get_reactions::execute($cm->id);
+        $cleaned = \core_external\external_api::clean_returnvalue(get_reactions::execute_returns(), $res);
+        $this->assertCount(1, $cleaned['reactions']);
+        $this->assertSame('rocket', $cleaned['reactions'][0]['reaction']);
+    }
+
+    /**
+     * VTRK-SEC-005: URL sanitizers enforce HTTP/HTTPS schemes and exact YouTube host/ID formats.
+     */
+    public function test_youtube_and_video_url_sanitization_strictly_validates_hosts_and_schemes(): void {
+        $badurls = [
+            'javascript:alert(1)',
+            'data:text/html,<h1>xss</h1>',
+            'file:///etc/passwd',
+            'https://user:pass@example.com/video.mp4',
+        ];
+        foreach ($badurls as $bad) {
+            $this->assertSame('', videotrack_sanitize_video_url($bad));
+        }
+        $this->assertSame('https://example.com/video.mp4', videotrack_sanitize_video_url('https://example.com/video.mp4'));
+
+        // Substring spoofing and malformed 11-char IDs must be rejected.
+        $this->assertSame('', videotrack_extract_youtube_id('https://evil.example.com/youtube.com?v=dQw4w9WgXcQ'));
+        $this->assertSame('', videotrack_extract_youtube_id('https://cdn.example.com/youtu.be/dQw4w9WgXcQ'));
+        $this->assertSame('', videotrack_extract_youtube_id('https://www.youtube.com/watch?v=dQw4w9WgXc"'));
+
+        // Valid YouTube watch, shorts, and youtu.be URLs return the exact 11-char ID.
+        $this->assertSame('dQw4w9WgXcQ', videotrack_extract_youtube_id('https://www.youtube.com/watch?v=dQw4w9WgXcQ'));
+        $this->assertSame('dQw4w9WgXcQ', videotrack_extract_youtube_id('https://www.youtube.com/shorts/dQw4w9WgXcQ'));
+        $this->assertSame('dQw4w9WgXcQ', videotrack_extract_youtube_id('https://youtu.be/dQw4w9WgXcQ?t=5'));
+    }
+
+    /**
+     * VTRK-SEC-006: mod_videotrack_pluginfile denies direct file access when mod/videotrack:view is prohibited.
+     */
+    public function test_pluginfile_blocks_user_without_view_capability(): void {
+        global $DB;
+
+        [$course, $student, , $cm] = $this->setup_activity();
+        $context = \context_module::instance($cm->id);
+        $studentrole = $DB->get_record('role', ['shortname' => 'student'], '*', MUST_EXIST);
+        assign_capability('mod/videotrack:view', CAP_PROHIBIT, $studentrole->id, $context->id, true);
+        accesslib_clear_all_caches_for_unit_testing();
+
+        $this->setUser($student);
+        $result = mod_videotrack_pluginfile($course, $cm, $context, 'video', [0, 'lecture.mp4'], false);
+        $this->assertFalse($result);
     }
 }

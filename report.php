@@ -307,7 +307,9 @@ $users = get_enrolled_users($context, 'mod/videotrack:view', 0, 'u.*');
 
 // Filter to exclude teachers/admins unless they have actively recorded progress (> 0%) on this video.
 foreach ($users as $key => $user) {
-    if (has_capability('moodle/course:manageactivities', $context, $user)) {
+    $isstaff = has_capability('moodle/course:manageactivities', $context, $user)
+        || has_capability('mod/videotrack:viewreport', $context, $user);
+    if ($isstaff) {
         $hasactiveprogress = isset($allprogress[$user->id]) && (int)$allprogress[$user->id]->highestpercent > 0;
         if (!$hasactiveprogress) {
             unset($users[$key]);
@@ -376,9 +378,6 @@ if (empty($users)) {
             $isdone = !empty($progress->iscompleted)
                 || ($targetpercent > 0 && $percent >= $targetpercent)
                 || ($targetpercent <= 0 && $percent > 0);
-            if ($isdone && empty($progress->iscompleted)) {
-                $DB->set_field('videotrack_progress', 'iscompleted', 1, ['id' => $progress->id]);
-            }
         }
 
         // Modern smooth pill progress bar + percentage badge.

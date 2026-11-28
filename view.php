@@ -72,58 +72,15 @@ $event->add_record_snapshot('course_modules', $cm);
 $event->add_record_snapshot('videotrack', $videotrack);
 $event->trigger();
 
-$videourl = trim($videotrack->videourl ?? '');
-$videourl = html_entity_decode($videourl);
-$isyoutube = false;
-$ytid = '';
-$isgdrive = (strpos($videourl, 'drive.google.com') !== false);
-
-if (!empty($videourl)) {
-    if (stripos($videourl, 'youtube.com') !== false || stripos($videourl, 'youtu.be') !== false) {
-        $isyoutube = true;
-        $parsed = parse_url($videourl);
-        $path = $parsed['path'] ?? '';
-        $query = $parsed['query'] ?? '';
-
-        if ($query) {
-            parse_str($query, $params);
-            if (isset($params['v'])) {
-                $ytid = $params['v'];
-            }
-        }
-
-        if (empty($ytid) && !empty($path)) {
-            $pathparts = explode('/', trim($path, '/'));
-            foreach ($pathparts as $index => $part) {
-                if (in_array(strtolower($part), ['shorts', 'embed', 'v', 'live'])) {
-                    if (isset($pathparts[$index + 1])) {
-                        $ytid = $pathparts[$index + 1];
-                        break;
-                    }
-                }
-            }
-        }
-
-        if (empty($ytid) && stripos($videourl, 'youtu.be') !== false) {
-            $ytid = trim($path, '/');
-        }
-
-        if (!empty($ytid)) {
-            $ytid = explode('?', $ytid)[0];
-            $ytid = explode('&', $ytid)[0];
-            $ytid = substr($ytid, 0, 11);
-        }
-
-        if (strlen($ytid) !== 11) {
-            $isyoutube = false;
-            $ytid = '';
-        }
-    }
-}
+$rawurl = html_entity_decode(trim($videotrack->videourl ?? ''));
+$videourl = videotrack_sanitize_video_url($rawurl);
+$isgdrive = videotrack_is_gdrive_url($videourl);
+$ytid = (!$isgdrive && $videourl !== '') ? videotrack_extract_youtube_id($videourl) : '';
+$isyoutube = ($ytid !== '');
 
 $fs = get_file_storage();
 
-if (empty($videourl) || (!$isyoutube && strpos($videourl, 'http') === false)) {
+if ($videourl === '') {
     $files = $fs->get_area_files($context->id, 'mod_videotrack', 'video', 0, 'sortorder', false);
     foreach ($files as $f) {
         if (!$f->is_directory() && strpos($f->get_mimetype(), 'video/') === 0) {
@@ -157,77 +114,32 @@ foreach ($captionfiles as $cf) {
     }
 }
 
-$now = time();
-$progress = $DB->get_record('videotrack_progress', ['videotrackid' => $videotrack->id, 'userid' => $USER->id]);
-if (!$progress && !$isgdrive) {
-    $progress = new stdClass();
-    $progress->videotrackid = $videotrack->id;
-    $progress->userid = $USER->id;
-    $progress->highestpercent = 0;
-    $progress->highesttime = 0;
-    $progress->iscompleted = 0;
-    $progress->timecreated = $now;
-    $progress->timemodified = $now;
-    $progress->id = $DB->insert_record('videotrack_progress', $progress);
-}
+$manualtime = (int)($videotrack->manualtime ?? 0);
+$ismanualtrack = !empty($videotrack->isgdrive) && $manualtime > 0;
+$focusmode = !empty($videotrack->focusmode);
+
+$progress = videotrack_handle_view_progress($videotrack, $course, $cm, (int)$USER->id, $isgdrive);
 
 $currentpercent = $progress ? (int)$progress->highestpercent : 0;
 $highesttime = ($progress && isset($progress->highesttime)) ? (int)$progress->highesttime : 0;
 $iscompleted = $progress ? (bool)$progress->iscompleted : false;
 
-$ismanualtrack = !empty($videotrack->isgdrive);
-$manualtime = (int)($videotrack->manualtime ?? 0);
-$focusmode = !empty($videotrack->focusmode);
-
 $rawaccent = videotrack_sanitize_accentcolor($videotrack->accentcolor ?? '');
 $hascustomaccent = ($rawaccent !== '' && $rawaccent !== '#0ea5e9');
 $accentcolor = $hascustomaccent ? $rawaccent : '#0ea5e9';
 
-if ($isgdrive && !$ismanualtrack && !$iscompleted) {
-    if (!$progress) {
-        $progress = new stdClass();
-        $progress->videotrackid = $videotrack->id;
-        $progress->userid = $USER->id;
-        $progress->highesttime = 0;
-        $progress->highestpercent = 100;
-        $progress->iscompleted = 1;
-        $progress->timecreated = $now;
-        $progress->timemodified = $now;
-        $DB->insert_record('videotrack_progress', $progress);
-    } else {
-        $progress->highestpercent = 100;
-        $progress->iscompleted = 1;
-        $progress->timemodified = $now;
-        $DB->update_record('videotrack_progress', $progress);
-    }
-
-    $completion = new completion_info($course);
-    if ($completion->is_enabled($cm)) {
-        $completion->update_state($cm, COMPLETION_COMPLETE, $USER->id);
-    }
-
-    $iscompleted = true;
-    $currentpercent = 100;
-}
-
-$isfree = ($videotrack->targetpercent <= 0);
-
-$completion = new completion_info($course);
-if ($completion->is_enabled($cm)) {
-    $completion->set_module_viewed($cm);
-    if ($iscompleted || $isfree) {
-        $completion->update_state($cm, COMPLETION_COMPLETE, $USER->id);
-    }
-}
+$isfree = ((int)$videotrack->targetpercent <= 0);
 
 $formattedtime = ($highesttime >= 3600)
     ? sprintf("%02d:%02d:%02d", intdiv($highesttime, 3600), intdiv($highesttime % 3600, 60), $highesttime % 60)
     : sprintf("%02d:%02d", intdiv($highesttime, 60), $highesttime % 60);
 
-// Teacher capability check: only teachers/admins with editing rights can see Settings and Report shortcuts.
+// Capability checks: editing teachers see Settings; roles with viewreport see Progress Report.
 $canmanage = has_capability('moodle/course:manageactivities', $context);
+$canviewreport = has_capability('mod/videotrack:viewreport', $context);
+$hasactions = ($canmanage || $canviewreport);
 $settingsurl = $canmanage ? (new moodle_url('/course/modedit.php', ['update' => $cm->id, 'return' => 1]))->out(false) : '';
-$reporturl = $canmanage ? (new moodle_url('/mod/videotrack/report.php', ['id' => $cm->id]))->out(false) : '';
+$reporturl = $canviewreport ? (new moodle_url('/mod/videotrack/report.php', ['id' => $cm->id]))->out(false) : '';
 
 // Hide the "Back to course" button when rendered embedded or inside the course modal popup.
 $courseurl = $isembed ? '' : (new moodle_url('/course/view.php', ['id' => $course->id]))->out(false);
@@ -239,6 +151,7 @@ $templatecontext = [
     'inpopup' => (bool)$inpopup,
     'courseurl' => $courseurl,
     'canmanage' => $canmanage,
+    'hasactions' => $hasactions,
     'settingsurl' => $settingsurl,
     'reporturl' => $reporturl,
     'settingslabel' => get_string('settings'),

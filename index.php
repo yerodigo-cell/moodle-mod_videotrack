@@ -88,7 +88,7 @@ foreach ($instances as $cm) {
     // Report link if the user has capability.
     $reportlink = '-';
     $context = context_module::instance($cm->id);
-    if (has_capability('moodle/course:manageactivities', $context)) {
+    if (has_capability('mod/videotrack:viewreport', $context)) {
         $reporturl = new moodle_url('/mod/videotrack/report.php', ['id' => $cm->id]);
         $reportlink = html_writer::link(
             $reporturl,

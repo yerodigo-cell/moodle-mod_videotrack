@@ -69,7 +69,7 @@ class overview extends activityoverviewbase {
 
         // 2. Report link item (only for teachers/managers with the capability).
         $context = \context_module::instance($this->cm->id);
-        if (has_capability('moodle/course:manageactivities', $context)) {
+        if (has_capability('mod/videotrack:viewreport', $context)) {
             $reporturl = new \moodle_url('/mod/videotrack/report.php', ['id' => $this->cm->id]);
             $reportlink = \html_writer::link(
                 $reporturl,

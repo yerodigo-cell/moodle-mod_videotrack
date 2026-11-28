@@ -36,6 +36,7 @@
         "courseurl": "https://example.com/course/view.php?id=2",
         "backtocoursetext": "Back to course",
         "canmanage": false,
+        "hasactions": false,
         "settingsurl": "https://example.com/course/modedit.php?update=42",
         "settingslabel": "Settings",
         "reporturl": "https://example.com/mod/videotrack/report.php?id=42",
@@ -93,14 +94,17 @@
                 <span class="vt-embed-title-dot"></span>
                 <span>{{activityname}}</span>
             </div>
-            {{#canmanage}}
+            {{#hasactions}}
             <div class="vt-teacher-actions">
+                {{#settingsurl}}
                 <a href="{{settingsurl}}" class="vt-teacher-link" target="_top" title="{{settingslabel}}" aria-label="{{settingslabel}}">
                     <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <circle cx="12" cy="12" r="3"></circle>
                         <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
                     </svg>
                 </a>
+                {{/settingsurl}}
+                {{#reporturl}}
                 <a href="{{reporturl}}" class="vt-teacher-link" target="_top" title="{{reportlabel}}" aria-label="{{reportlabel}}">
                     <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <line x1="7" y1="18" x2="7" y2="12"></line>
@@ -108,8 +112,9 @@
                         <line x1="17" y1="18" x2="17" y2="10"></line>
                     </svg>
                 </a>
+                {{/reporturl}}
             </div>
-            {{/canmanage}}
+            {{/hasactions}}
         </div>
         <div class="vt-header-right">
             {{#showprogressbar}}
@@ -128,16 +133,19 @@
     </div>
     {{/inpopup}}
     {{#inpopup}}
-    {{#canmanage}}
+    {{#hasactions}}
     <div class="vt-card-header">
         <div class="vt-header-left">
             <div class="vt-teacher-actions" style="margin-left: 0;">
+                {{#settingsurl}}
                 <a href="{{settingsurl}}" class="vt-teacher-link" target="_top" title="{{settingslabel}}" aria-label="{{settingslabel}}">
                     <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <circle cx="12" cy="12" r="3"></circle>
                         <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
                     </svg>
                 </a>
+                {{/settingsurl}}
+                {{#reporturl}}
                 <a href="{{reporturl}}" class="vt-teacher-link" target="_top" title="{{reportlabel}}" aria-label="{{reportlabel}}">
                     <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <line x1="7" y1="18" x2="7" y2="12"></line>
@@ -145,6 +153,7 @@
                         <line x1="17" y1="18" x2="17" y2="10"></line>
                     </svg>
                 </a>
+                {{/reporturl}}
             </div>
         </div>
         <div class="vt-header-right">
@@ -162,8 +171,8 @@
             {{/focusmode}}
         </div>
     </div>
-    {{/canmanage}}
-    {{^canmanage}}
+    {{/hasactions}}
+    {{^hasactions}}
     <div class="vt-card-header" style="justify-content: flex-end;">
         <div class="vt-header-right">
             {{#showprogressbar}}
@@ -180,7 +189,7 @@
             {{/focusmode}}
         </div>
     </div>
-    {{/canmanage}}
+    {{/hasactions}}
     {{/inpopup}}
     {{/courseurl}}
 
@@ -404,7 +413,7 @@ require(['jquery'], function($) {
                     type: 'vt-resize',
                     cmid: "{{cmid}}",
                     height: exactHeight
-                }, '*');
+                }, window.location.origin);
             }
         } catch (e) {
             // Ignore cross-origin frame access errors.
@@ -504,10 +513,9 @@ require(['jquery'], function($) {
 {{^isgdrive}}
 require(['mod_videotrack/reactions', 'mod_videotrack/controls'], function(reactions, controls) {
     var isYouTube = {{#isyoutube}}true{{/isyoutube}}{{^isyoutube}}false{{/isyoutube}};
-    var cmid = "{{cmid}}";
-    var ytid = "{{ytid}}";
-    controls.init(isYouTube, ytid);
-    reactions.init(cmid, isYouTube, ytid);
+    var cmid = Number("{{cmid}}") || 0;
+    controls.init(isYouTube);
+    reactions.init(cmid, isYouTube);
 });
 {{/isgdrive}}
 {{/js}}

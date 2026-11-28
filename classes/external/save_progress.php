@@ -49,9 +49,9 @@ if (!class_exists(external_api::class)) {
  */
 class save_progress extends external_api {
     /**
-     * Maximum allowed percentage jump in a single unauthenticated first report when targetpercent > 50.
+     * Maximum allowed percentage jump in a single report when duration is unknown.
      */
-    public const MAX_SINGLE_PERCENT_JUMP = 50;
+    public const MAX_SINGLE_PERCENT_JUMP = 25;
 
     /**
      * Maximum tolerated playback speed multiplier for wall-clock plausibility checks.
@@ -59,9 +59,14 @@ class save_progress extends external_api {
     public const MAX_PLAYBACK_RATE = 2.5;
 
     /**
-     * Grace window in seconds for network jitter on wall-clock checks.
+     * Cumulative grace window in seconds across a viewing session from baseline creation.
      */
-    public const CLOCK_GRACE_SECONDS = 30;
+    public const CLOCK_GRACE_SECONDS = 5;
+
+    /**
+     * Small per-step grace window in seconds for network/rounding jitter when time has elapsed.
+     */
+    public const STEP_GRACE_SECONDS = 2;
 
     /**
      * Returns description of method parameters
@@ -140,27 +145,39 @@ class save_progress extends external_api {
             return ['success' => false];
         }
 
-        $effectivepercent = $progress ? max((int)$progress->highestpercent, $percent) : $percent;
+        $prevpercent = $progress ? (int)$progress->highestpercent : 0;
+        $prevtime = ($progress && isset($progress->highesttime)) ? (int)$progress->highesttime : 0;
+
+        if ($targetpercent > 0 && $duration > 0) {
+            $verifiedpercent = self::compute_percent_from_time($currenttime, $duration);
+            $effectivepercent = max($prevpercent, $verifiedpercent);
+        } else {
+            $effectivepercent = max($prevpercent, $percent);
+        }
+
+        $newtime = max($prevtime, $currenttime);
         $completed = ($targetpercent <= 0 || $effectivepercent >= $targetpercent) ? 1 : 0;
 
         if ($progress) {
-            $progress->highestpercent = $effectivepercent;
-            if (isset($progress->highesttime) && $currenttime > (int)$progress->highesttime) {
-                $progress->highesttime = $currenttime;
-            } else if (!isset($progress->highesttime) && $currenttime > 0) {
-                $progress->highesttime = $currenttime;
+            $haschanges = ($effectivepercent > $prevpercent)
+                || ($newtime > $prevtime)
+                || ($completed && empty($progress->iscompleted));
+
+            if ($haschanges) {
+                $progress->highestpercent = $effectivepercent;
+                $progress->highesttime = $newtime;
+                if ($completed) {
+                    $progress->iscompleted = 1;
+                }
+                $progress->timemodified = $now;
+                $DB->update_record('videotrack_progress', $progress);
             }
-            if ($completed) {
-                $progress->iscompleted = 1;
-            }
-            $progress->timemodified = $now;
-            $DB->update_record('videotrack_progress', $progress);
         } else {
             $progress = new stdClass();
             $progress->videotrackid = $videotrack->id;
             $progress->userid = $USER->id;
             $progress->highestpercent = $effectivepercent;
-            $progress->highesttime = $currenttime;
+            $progress->highesttime = $newtime;
             $progress->iscompleted = $completed;
             $progress->timecreated = $now;
             $progress->timemodified = $now;
@@ -179,6 +196,23 @@ class save_progress extends external_api {
         }
 
         return ['success' => true];
+    }
+
+    /**
+     * Computes the server-verified progress percentage from playback time when duration is known.
+     *
+     * @param int $currenttime Reported playback position in seconds.
+     * @param int $duration Configured video duration in seconds.
+     * @return int Clamped percentage (0..100).
+     */
+    public static function compute_percent_from_time(int $currenttime, int $duration): int {
+        if ($duration <= 0 || $currenttime <= 0) {
+            return 0;
+        }
+        if ($currenttime >= $duration || ($duration > 2 && ($duration - $currenttime) <= 2)) {
+            return 100;
+        }
+        return min(100, max(0, intdiv($currenttime * 100, $duration)));
     }
 
     /**
@@ -205,30 +239,65 @@ class save_progress extends external_api {
             return true;
         }
 
-        // Only if no baseline record exists at all (direct API call without opening view.php),
-        // reject a single jump > 50%.
+        // Require an initialized baseline before accepting any non-zero progress.
         if ($progress === null) {
-            if ($percent > self::MAX_SINGLE_PERCENT_JUMP) {
+            return ($percent === 0 && $currenttime === 0);
+        }
+
+        $prevpercent = (int)$progress->highestpercent;
+        $prevtime = isset($progress->highesttime) ? (int)$progress->highesttime : 0;
+        $percentdelta = $percent - $prevpercent;
+        $timedelta = $currenttime - $prevtime;
+
+        // Idempotent flush that does not advance stored progress or playback position.
+        if ($percentdelta <= 0 && $timedelta <= 0) {
+            return true;
+        }
+
+        // Require at least 1 second of server wall-clock time between advancing reports.
+        $elapsed = max(0, $now - (int)$progress->timemodified);
+        if ($elapsed < 1) {
+            return false;
+        }
+
+        $timecreated = !empty($progress->timecreated) ? (int)$progress->timecreated : (int)$progress->timemodified;
+        $totalelapsed = max(0, $now - $timecreated);
+
+        // Enforce per-step and cumulative wall-clock playback speed bounds on reported time.
+        if ($timedelta > 0) {
+            $maxstepadvance = ($elapsed * self::MAX_PLAYBACK_RATE) + self::STEP_GRACE_SECONDS;
+            if ($timedelta > $maxstepadvance) {
+                return false;
+            }
+            $maxcumulativeadvance = ($totalelapsed * self::MAX_PLAYBACK_RATE) + self::CLOCK_GRACE_SECONDS;
+            if ($currenttime > $maxcumulativeadvance) {
+                return false;
+            }
+        }
+
+        // When duration is known on the server, verify progress directly against playback time.
+        if ($duration > 0) {
+            $derivedpercent = self::compute_percent_from_time($currenttime, $duration);
+            if ($percentdelta > 0 && ($derivedpercent <= $prevpercent || $percent > ($derivedpercent + 5))) {
                 return false;
             }
             return true;
         }
 
-        $prevpercent = (int)$progress->highestpercent;
-        $percentdelta = $percent - $prevpercent;
-
-        // Reject single unauthenticated jumps > 50% from 0% when no time has elapsed.
-        $elapsed = max(0, $now - (int)$progress->timemodified);
-        if ($prevpercent === 0 && $percentdelta > self::MAX_SINGLE_PERCENT_JUMP && $elapsed < 2) {
-            return false;
-        }
-
-        // If manualtime duration is explicitly set (Google Drive manual timer mode), check wall-clock speed.
-        if ($duration > 0 && $percentdelta > self::MAX_SINGLE_PERCENT_JUMP) {
-            $maxallowedadvance = ($elapsed * self::MAX_PLAYBACK_RATE) + self::CLOCK_GRACE_SECONDS;
-            $impliedseconds = ($percentdelta / 100.0) * $duration;
-            if ($impliedseconds > $maxallowedadvance) {
+        // When duration is unknown, validate every percentage jump against currenttime advancement.
+        if ($percentdelta > 0) {
+            if ($percentdelta > self::MAX_SINGLE_PERCENT_JUMP) {
                 return false;
+            }
+            if ($currenttime <= 0 || $timedelta <= 0) {
+                return false;
+            }
+            if ($prevpercent >= 5 && $prevtime >= 5) {
+                $impliedduration = ($prevtime * 100.0) / $prevpercent;
+                $expectedseconds = ($percentdelta / 100.0) * $impliedduration;
+                if ($expectedseconds > 5.0 && $timedelta < (($expectedseconds * 0.5) - 3.0)) {
+                    return false;
+                }
             }
         }
 

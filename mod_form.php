@@ -346,12 +346,39 @@ class mod_videotrack_mod_form extends moodleform_mod {
         $enabledel = 'targetpercentenabled' . $suffix;
         $valueel = 'targetpercent' . $suffix;
         $groupname = 'completionwatchgroup' . $suffix;
+        $completionel = 'completion' . $suffix;
 
         if (!empty($data['completionunlocked']) && !empty($data[$enabledel])) {
             $pct = (int)($data[$valueel] ?? 0);
             if ($pct < 1 || $pct > 100) {
                 $errors[$groupname] = get_string('error_invalidpercent', 'mod_videotrack');
             }
+        }
+
+        $requirestarget = false;
+        if (!empty($data['completionunlocked'])) {
+            $hascompletion = isset($data[$completionel]) || isset($data['completion']);
+            $completionmode = $data[$completionel] ?? ($data['completion'] ?? 0);
+            $isauto = !$hascompletion || ((int)$completionmode === COMPLETION_TRACKING_AUTOMATIC);
+            $requirestarget = !empty($data[$enabledel]) && $isauto && ((int)($data[$valueel] ?? 0) > 0);
+        } else if (!empty($this->current->instance) && isset($this->current->targetpercent)) {
+            $requirestarget = ((int)$this->current->targetpercent > 0);
+        }
+
+        $manualenabled = !empty($data['isgdrive']);
+        $manualh = max(0, (int)($data['manualtime_h'] ?? 0));
+        $manualm = max(0, (int)($data['manualtime_m'] ?? 0));
+        $manuals = max(0, (int)($data['manualtime_s'] ?? 0));
+        $manualseconds = ($manualh * 3600) + ($manualm * 60) + $manuals;
+
+        if ($url !== '' && videotrack_is_gdrive_url($url) && $requirestarget) {
+            if (!$manualenabled) {
+                $errors['isgdrive'] = get_string('error_gdrivemanualrequired', 'mod_videotrack');
+            } else if ($manualseconds <= 0) {
+                $errors['manualtime_group'] = get_string('error_gdrivemanualtime', 'mod_videotrack');
+            }
+        } else if ($manualenabled && $manualseconds <= 0) {
+            $errors['manualtime_group'] = get_string('error_gdrivemanualtime', 'mod_videotrack');
         }
 
         return $errors;
