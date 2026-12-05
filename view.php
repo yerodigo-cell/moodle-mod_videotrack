@@ -58,8 +58,7 @@ if ($isembed) {
 }
 
 // Trigger Moodle course_module_viewed event for reports and external plugins (e.g. Level Up XP).
-$eventclass = 'mod_videotrack' . chr(92) . 'event' . chr(92) . 'course_module_viewed';
-$event = $eventclass::create([
+$event = \mod_videotrack\event\course_module_viewed::create([
     'objectid' => $videotrack->id,
     'context' => $context,
     'courseid' => $course->id,
@@ -168,6 +167,7 @@ $templatecontext = [
     'backtocoursetext' => get_string('backtocourse', 'mod_videotrack'),
     'videourl' => $videourl,
     'captionsurl' => $captionsurl,
+    'captionslang' => substr(current_language(), 0, 2) ?: 'en',
     'hascaptions' => !empty($captionsurl),
     'hastranscription' => ($transcriptiontext !== ''),
     'transcriptiontext' => $transcriptiontext,

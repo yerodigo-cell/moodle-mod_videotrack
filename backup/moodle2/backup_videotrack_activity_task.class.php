@@ -49,17 +49,7 @@ class backup_videotrack_activity_task extends backup_activity_task {
     }
 
     /**
-     * Get the encode contenthash.
-     *
-     * @param string $content The content to encode.
-     * @return string The encoded contenthash.
-     */
-    public static function get_encode_contenthash($content) {
-        return self::encode_contenthash($content);
-    }
-
-    /**
-     * Codificar los enlaces internos de la actividad para que sean transportables.
+     * Encodes internal activity links to make them transportable across backups.
      *
      * @param string $content The content to encode.
      * @return string The encoded content links.
@@ -69,32 +59,14 @@ class backup_videotrack_activity_task extends backup_activity_task {
 
         $base = preg_quote($CFG->wwwroot, '/');
 
-        // Enlace al listado de actividades VideoTrack.
+        // Link to the VideoTrack activity index list.
         $search = "/(" . $base . "\/mod\/videotrack\/index.php\?id\=)([0-9]+)/";
         $content = preg_replace($search, '$@VIDEOTRACKINDEX*$2@$', $content);
 
-        // Enlace a la vista individual de un VideoTrack.
+        // Link to an individual VideoTrack view page.
         $search = "/(" . $base . "\/mod\/videotrack\/view.php\?id\=)([0-9]+)/";
         $content = preg_replace($search, '$@VIDEOTRACKVIEWBYID*$2@$', $content);
 
         return $content;
-    }
-
-    /**
-     * Get the file areas.
-     *
-     * @return array
-     */
-    public function get_fileareas() {
-        return ['intro', 'video', 'captions'];
-    }
-
-    /**
-     * Get the config data attributes.
-     *
-     * @return array
-     */
-    public function get_configdata_attributes() {
-        return [];
     }
 }

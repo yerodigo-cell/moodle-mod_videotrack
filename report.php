@@ -294,6 +294,12 @@ echo '      </svg>';
 echo '    </a>';
 echo '  </div>';
 
+if (groups_get_activity_groupmode($cm) != NOGROUPS) {
+    echo '<div style="padding: 12px 24px 0 24px;">';
+    groups_print_activity_menu($cm, $PAGE->url);
+    echo '</div>';
+}
+
 // Fetch all progress records for this activity at once to prevent DB queries inside the loop.
 $allprogress = $DB->get_records(
     'videotrack_progress',
@@ -302,20 +308,8 @@ $allprogress = $DB->get_records(
     'userid, id, highestpercent, iscompleted, timemodified'
 );
 
-// 4. Find enrolled users in the course with permission to view the activity.
-$users = get_enrolled_users($context, 'mod/videotrack:view', 0, 'u.*');
-
-// Filter to exclude teachers/admins unless they have actively recorded progress (> 0%) on this video.
-foreach ($users as $key => $user) {
-    $isstaff = has_capability('moodle/course:manageactivities', $context, $user)
-        || has_capability('mod/videotrack:viewreport', $context, $user);
-    if ($isstaff) {
-        $hasactiveprogress = isset($allprogress[$user->id]) && (int)$allprogress[$user->id]->highestpercent > 0;
-        if (!$hasactiveprogress) {
-            unset($users[$key]);
-        }
-    }
-}
+// 4. Find active enrolled users in the course respecting separate-groups mode.
+$users = videotrack_get_report_users($context, $cm, $allprogress);
 
 $targetpercent = (int)$videotrack->targetpercent;
 

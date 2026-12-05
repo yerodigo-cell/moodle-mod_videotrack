@@ -129,8 +129,8 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 });
             };
 
-            // Handle user clicking on reaction bar using event delegation
-            $(document).on('click', '.vt-react-btn', function(e) {
+            // Handle user clicking on reaction bar using event delegation.
+            $(document).off('click.vtreact', '.vt-react-btn').on('click.vtreact', '.vt-react-btn', function(e) {
                 e.preventDefault();
                 var btn = $(this);
                 var reactionCode = btn.data('reaction');

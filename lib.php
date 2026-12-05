@@ -62,63 +62,6 @@ function videotrack_normalize_colorpicker_hex(?string $color): string {
 }
 
 /**
- * Ensures the 'accentcolor' and 'displaymode' columns exist in {videotrack} even if site upgrade has not been run yet.
- *
- * @return void
- */
-function videotrack_ensure_schema_columns(): void {
-    global $DB;
-    try {
-        $columns = $DB->get_columns('videotrack', true);
-        $dbman = $DB->get_manager();
-        $table = new xmldb_table('videotrack');
-        $changed = false;
-
-        if (!isset($columns['accentcolor'])) {
-            $field = new xmldb_field('accentcolor', XMLDB_TYPE_CHAR, '20', null, null, null, null, 'focusmode');
-            if (!$dbman->field_exists($table, $field)) {
-                $dbman->add_field($table, $field);
-                $changed = true;
-            }
-        }
-
-        if (!isset($columns['displaymode'])) {
-            $field2 = new xmldb_field('displaymode', XMLDB_TYPE_INTEGER, '2', null, XMLDB_NOTNULL, null, '0', 'accentcolor');
-            if (!$dbman->field_exists($table, $field2)) {
-                $dbman->add_field($table, $field2);
-                $changed = true;
-            }
-        }
-
-        if ($changed) {
-            $DB->get_columns('videotrack', false);
-        }
-    } catch (Throwable $e) {
-        // Ignore if DB user cannot alter schema on the fly.
-        unset($e);
-    }
-}
-
-/**
- * Synchronizes course_modules.showdescription when displaymode changes so format_tiles and standard formats stay in sync.
- *
- * @param int $cmid Course module ID.
- * @param int $displaymode Display mode (0, 1 or 2).
- * @return void
- */
-function videotrack_sync_cm_showdescription(int $cmid, int $displaymode): void {
-    global $DB;
-    if ($cmid > 0 && $displaymode > 0) {
-        try {
-            $DB->set_field('course_modules', 'showdescription', 1, ['id' => $cmid]);
-        } catch (Throwable $e) {
-            // Ignore if DB write is not permitted in current context.
-            unset($e);
-        }
-    }
-}
-
-/**
  * Resolves thumbnail/preview media info for a videotrack instance to display inside popup cards.
  *
  * @param stdClass $vt Videotrack DB record.
@@ -194,378 +137,152 @@ function videotrack_resolve_subtile_thumb(stdClass $vt, int $cmid): array {
 }
 
 /**
- * Injects the course-level JS helper for Popup Modal, PostMessage Iframe Resizing, and format_tiles sub-tile support.
+ * Loads all videotrack_progress rows for a user in a course in a single query, cached per request.
+ *
+ * @param int $courseid Course ID.
+ * @param int $userid User ID.
+ * @return array Progress records keyed by videotrack instance ID.
+ */
+function videotrack_get_course_progress_map(int $courseid, int $userid): array {
+    global $DB;
+    static $cache = [];
+
+    if ($courseid <= 0 || $userid <= 0) {
+        return [];
+    }
+
+    $cachekey = $courseid . ':' . $userid;
+    if (array_key_exists($cachekey, $cache)) {
+        return $cache[$cachekey];
+    }
+
+    $sql = "SELECT vp.videotrackid, vp.highestpercent, vp.highesttime, vp.iscompleted
+              FROM {videotrack_progress} vp
+              JOIN {videotrack} v ON v.id = vp.videotrackid
+             WHERE v.course = :courseid AND vp.userid = :userid";
+    $cache[$cachekey] = $DB->get_records_sql($sql, [
+        'courseid' => $courseid,
+        'userid' => $userid,
+    ]);
+
+    return $cache[$cachekey];
+}
+
+/**
+ * Resolves cached customdata for a course module, falling back to DB only if cache predates an upgrade.
+ *
+ * @param cm_info $cm Course module info.
+ * @return array Normalized card metadata array.
+ */
+function videotrack_resolve_cm_card_metadata(cm_info $cm): array {
+    global $DB;
+
+    $custom = is_array($cm->customdata) ? $cm->customdata : [];
+    $mode = isset($custom['displaymode']) ? (int)$custom['displaymode'] : 0;
+
+    if (isset($custom['accentcolor']) && isset($custom['thumbtype']) && isset($custom['thumburl'])) {
+        $rawaccent = videotrack_sanitize_accentcolor((string)$custom['accentcolor']);
+        return [
+            'mode' => $mode,
+            'accent' => ($rawaccent !== '') ? $rawaccent : '#0ea5e9',
+            'thumbtype' => (string)$custom['thumbtype'],
+            'thumburl' => (string)$custom['thumburl'],
+        ];
+    }
+
+    $vt = $DB->get_record('videotrack', ['id' => $cm->instance]);
+    if (!$vt) {
+        return [
+            'mode' => $mode,
+            'accent' => '#0ea5e9',
+            'thumbtype' => 'none',
+            'thumburl' => '',
+        ];
+    }
+
+    $mode = isset($vt->displaymode) ? (int)$vt->displaymode : $mode;
+    $rawaccent = videotrack_sanitize_accentcolor($vt->accentcolor ?? '');
+    $thumbinfo = ($mode === 1)
+        ? videotrack_resolve_subtile_thumb($vt, (int)$cm->id)
+        : ['thumbtype' => 'none', 'thumburl' => ''];
+
+    return [
+        'mode' => $mode,
+        'accent' => ($rawaccent !== '') ? $rawaccent : '#0ea5e9',
+        'thumbtype' => $thumbinfo['thumbtype'],
+        'thumburl' => $thumbinfo['thumburl'],
+    ];
+}
+
+/**
+ * Initializes the course-level AMD helper (mod_videotrack/course) for Popup Modal, Inline Embed, and format_tiles.
  *
  * @param int $courseid The course ID.
  * @return void
  */
 function videotrack_inject_course_js(int $courseid): void {
-    global $DB, $PAGE, $USER;
+    global $PAGE, $USER;
 
-    static $injected = false;
-    if ($injected || !isset($PAGE) || $courseid <= 0) {
+    static $injected = [];
+    if (!empty($injected[$courseid]) || !isset($PAGE) || $courseid <= 0) {
         return;
     }
 
     try {
-        $records = $DB->get_records('videotrack', ['course' => $courseid]);
-        if (empty($records)) {
-            return;
-        }
-
         $modinfo = get_fast_modinfo($courseid);
         $cms = $modinfo->get_instances_of('videotrack');
         if (empty($cms)) {
             return;
         }
 
-        $items = [];
-        $preloadrules = [];
-
-        // Critical inline styles for the unified popup thumbnail card (bypasses any stale browser CSS cache).
-        $preloadrules[] = '.vt-popup-tile-card{width:260px!important;max-width:100%!important;margin:6px 0 10px 0!important;' .
-            'padding:0!important;background:#ffffff!important;border:1px solid #e2e8f0!important;border-radius:14px!important;' .
-            'overflow:hidden!important;cursor:pointer!important;box-shadow:0 4px 14px rgba(15,23,42,0.08)!important;' .
-            'transition:transform 0.2s ease,box-shadow 0.2s ease!important;display:block!important;}' .
-            '.vt-popup-tile-card:hover{transform:translateY(-2px)!important;' .
-            'box-shadow:0 10px 20px -4px rgba(15,23,42,0.14)!important;}' .
-            '.vt-popup-tile-thumb{position:relative!important;width:100%!important;height:134px!important;margin:0!important;' .
-            'padding:0!important;overflow:hidden!important;background:linear-gradient(135deg,#0f172a 0%,#1e2eb 100%)!important;' .
-            'border-radius:0!important;}' .
-            '.vt-popup-tile-thumb .vt-subtile-thumb-media{width:100%!important;height:100%!important;' .
-            'object-fit:cover!important;display:block!important;margin:0!important;padding:0!important;border:0!important;}' .
-            '.vt-popup-tile-card:hover .vt-subtile-thumb-media{transform:scale(1.05)!important;}' .
-            '.vt-popup-tile-card:hover .vt-subtile-play-badge{background:var(--vt-accent,#0ea5e9)!important;' .
-            'border-color:#ffffff!important;transform:scale(1.12)!important;}' .
-            '.vt-popup-tile-footer{padding:10px 14px 10px 14px!important;background:#ffffff!important;' .
-            'border-top:1px solid #f1f5f9!important;box-sizing:border-box!important;}';
+        $progressmap = videotrack_get_course_progress_map($courseid, (int)($USER->id ?? 0));
+        $compactitems = [];
 
         foreach ($cms as $instanceid => $cminfo) {
-            if (!$cminfo->uservisible || !isset($records[$instanceid])) {
+            if (!$cminfo->uservisible) {
                 continue;
             }
-            $vt = $records[$instanceid];
-            $mode = isset($vt->displaymode) ? (int)$vt->displaymode : 0;
-            $rawaccent = videotrack_sanitize_accentcolor($vt->accentcolor ?? '');
-            $accent = ($rawaccent !== '') ? $rawaccent : '#0ea5e9';
-            $prog = $DB->get_record('videotrack_progress', ['videotrackid' => $vt->id, 'userid' => $USER->id]);
+            $meta = videotrack_resolve_cm_card_metadata($cminfo);
+            $prog = $progressmap[$instanceid] ?? null;
             $pct = $prog ? (int)$prog->highestpercent : 0;
             $lastsec = ($prog && !empty($prog->highesttime) && (float)$prog->highesttime > 1.5)
                 ? round((float)$prog->highesttime, 1)
                 : 2.5;
-            $cid = (int)$cminfo->id;
+            $title = core_text::substr($cminfo->get_formatted_name(), 0, 120);
 
-            $thumbinfo = ($mode === 1) ? videotrack_resolve_subtile_thumb($vt, $cid) : ['thumbtype' => 'none', 'thumburl' => ''];
-
-            $items[$cid] = [
-                'cmid' => $cid,
-                'mode' => $mode,
-                'name' => format_string($vt->name),
-                'accent' => $accent,
-                'pct' => $pct,
-                'thumbsec' => $lastsec,
-                'thumbtype' => $thumbinfo['thumbtype'],
-                'thumburl' => $thumbinfo['thumburl'],
-                'watchlabel' => get_string('watchvideo', 'mod_videotrack'),
-                'progresslabel' => get_string('progresstitle', 'mod_videotrack'),
-                'viewurl' => (new moodle_url('/mod/videotrack/view.php', ['id' => $cid]))->out(false),
-                'popupurl' => (new moodle_url('/mod/videotrack/view.php', ['id' => $cid, 'inpopup' => 1]))->out(false),
-                'embedurl' => (new moodle_url('/mod/videotrack/view.php', ['id' => $cid, 'embed' => 1]))->out(false),
+            $compactitems[] = [
+                (int)$cminfo->id,
+                (int)$meta['mode'],
+                $title,
+                $meta['accent'],
+                $pct,
+                $lastsec,
+                $meta['thumbtype'],
+                $meta['thumburl'],
             ];
-
-            if ($mode === 1 || $mode === 2) {
-                $preloadrules[] = 'body:not(.editing) #module-' . $cid . ':not(.subtile) .activityiconcontainer,' .
-                    'body:not(.editing) #module-' . $cid . ':not(.subtile) .activity-icon,' .
-                    'body:not(.editing) #module-' . $cid . ':not(.subtile) .activity-name-area,' .
-                    'body:not(.editing) #module-' . $cid . ':not(.subtile) .activityname,' .
-                    'body:not(.editing) #module-' . $cid . ':not(.subtile) .activity-instance' .
-                    '{display:none!important;}' .
-                    'body:not(.editing) #module-' . $cid . ':not(.subtile) .activity-altcontent,' .
-                    'body:not(.editing) #module-' . $cid . ':not(.subtile) .description,' .
-                    'body:not(.editing) #module-' . $cid . ':not(.subtile) .activity-description,' .
-                    'body:not(.editing) #module-' . $cid . ':not(.subtile) .course-description-item,' .
-                    'body:not(.editing) #module-' . $cid . ':not(.subtile) .description-inner,' .
-                    'body:not(.editing) #module-' . $cid . ':not(.subtile) .contentwithoutlink' .
-                    '{background:transparent!important;background-color:transparent!important;' .
-                    'border:0!important;border-radius:0!important;box-shadow:none!important;' .
-                    'padding:0!important;margin:0!important;}';
-            }
         }
 
-        if (empty($items)) {
+        if (empty($compactitems)) {
             return;
         }
 
-        $injected = true;
-        $PAGE->requires->css(new moodle_url('/mod/videotrack/styles.css'));
+        $injected[$courseid] = true;
+        $viewbaseurl = (new moodle_url('/mod/videotrack/view.php'))->out(false);
 
-        $jsonflags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
-        $json = json_encode($items, $jsonflags);
-        $preloadcss = json_encode(implode('', $preloadrules), $jsonflags);
-
-        $js = '(function(){' .
-            'window.vtCourseItems=' . $json . ';' .
-            'var preCss=' . $preloadcss . ';' .
-            'if(preCss&&!document.getElementById("vt-inline-clean-style")){' .
-            'var stEl=document.createElement("style");' .
-            'stEl.id="vt-inline-clean-style";' .
-            'stEl.textContent=preCss;' .
-            'document.head.appendChild(stEl);' .
-            '}' .
-            'window.addEventListener("message",function(e){' .
-            'if(e.origin!==window.location.origin)return;' .
-            'if(e.data&&e.data.type==="vt-resize"){' .
-            'var cid=parseInt(e.data.cmid,10);' .
-            'var h=Number(e.data.height);' .
-            'var f=cid>0?document.getElementById("vt-inline-iframe-"+cid):null;' .
-            'if(f&&e.source===f.contentWindow&&isFinite(h)&&h>200){' .
-            'f.style.height=Math.min(2500,Math.ceil(h))+"px";' .
-            '}' .
-            '}' .
-            '},false);' .
-            'window.videotrackClosePopup=function(){' .
-            'var modals=document.querySelectorAll(".vt-course-modal-backdrop");' .
-            'for(var i=0;i<modals.length;i++){' .
-            'var m=modals[i];' .
-            'if(m.style.display!=="none"){' .
-            'var ifr=m.querySelector("iframe");' .
-            'if(ifr){' .
-            'try{' .
-            'if(ifr.contentWindow&&typeof ifr.contentWindow.videotrackFlushProgress==="function"){' .
-            'ifr.contentWindow.videotrackFlushProgress();' .
-            '}' .
-            'var doc=ifr.contentWindow?ifr.contentWindow.document:null;' .
-            'var pctEl=doc?doc.getElementById("vt-progress-text"):null;' .
-            'var cmid=m.id?parseInt(m.id.replace("vt-popup-modal-",""),10):0;' .
-            'if(pctEl&&cmid&&window.vtCourseItems&&window.vtCourseItems[cmid]){' .
-            'var newPct=parseInt(pctEl.textContent,10);' .
-            'if(!isNaN(newPct)){' .
-            'window.vtCourseItems[cmid].pct=newPct;' .
-            'var li=document.getElementById("module-"+cmid);' .
-            'if(li){' .
-            'var st=li.querySelector(".vt-subtile-progress-meta strong, .vt-course-card-progress-top strong");' .
-            'if(st)st.textContent=newPct+"%";' .
-            'var fl=li.querySelector(".vt-subtile-progress-fill, .vt-course-card-bar > div");' .
-            'if(fl)fl.style.width=newPct+"%";' .
-            '}' .
-            '}' .
-            '}' .
-            '}catch(err){}' .
-            '(function(targetIfr){setTimeout(function(){targetIfr.src="about:blank";},120);})(ifr);' .
-            '}' .
-            'm.style.display="none";' .
-            '}' .
-            '}' .
-            'document.body.style.overflow="";' .
-            '};' .
-            'window.videotrackOpenPopup=function(cmid,url,title){' .
-            'var cfg=window.vtCourseItems&&window.vtCourseItems[cmid]?window.vtCourseItems[cmid]:null;' .
-            'var finalUrl=cfg?cfg.popupurl:url;' .
-            'var finalTitle=cfg?cfg.name:(title||"");' .
-            'var m=document.getElementById("vt-popup-modal-"+cmid);' .
-            'if(!m){' .
-            'm=document.createElement("div");' .
-            'm.id="vt-popup-modal-"+cmid;' .
-            'm.className="vt-course-modal-backdrop";' .
-            'm.style.display="none";' .
-            'var dlg=document.createElement("div");' .
-            'dlg.className="vt-course-modal-dialog";' .
-            'var hdr=document.createElement("div");' .
-            'hdr.className="vt-course-modal-header";' .
-            'var ttl=document.createElement("span");' .
-            'ttl.className="vt-course-modal-title";' .
-            'var cls=document.createElement("button");' .
-            'cls.type="button";' .
-            'cls.className="vt-course-modal-close";' .
-            'cls.innerHTML="&times;";' .
-            'hdr.appendChild(ttl);' .
-            'hdr.appendChild(cls);' .
-            'var bdy=document.createElement("div");' .
-            'bdy.className="vt-course-modal-body";' .
-            'var ifr=document.createElement("iframe");' .
-            'ifr.id="vt-popup-iframe-"+cmid;' .
-            'ifr.src="about:blank";' .
-            'ifr.setAttribute("allowfullscreen","true");' .
-            'ifr.setAttribute("allow","autoplay; fullscreen");' .
-            'bdy.appendChild(ifr);' .
-            'dlg.appendChild(hdr);' .
-            'dlg.appendChild(bdy);' .
-            'm.appendChild(dlg);' .
-            'document.body.appendChild(m);' .
-            '}else if(m.parentNode!==document.body){' .
-            'document.body.appendChild(m);' .
-            '}' .
-            'var t=m.querySelector(".vt-course-modal-title");' .
-            'if(t)t.textContent=finalTitle;' .
-            'var f=m.querySelector("iframe")||document.getElementById("vt-popup-iframe-"+cmid);' .
-            'if(f)f.src=finalUrl;' .
-            'm.style.display="flex";' .
-            'document.body.style.overflow="hidden";' .
-            'return false;' .
-            '};' .
-            'var findModuleLi=function(cmid){' .
-            'var el=document.getElementById("module-"+cmid);' .
-            'if(el)return el;' .
-            'var list=document.querySelectorAll("li.activity.videotrack");' .
-            'for(var i=0;i<list.length;i++){' .
-            'if(list[i].dataset&&String(list[i].dataset.cmid)===String(cmid))return list[i];' .
-            '}' .
-            'return null;' .
-            '};' .
-            'var upgradeTilesSubtiles=function(){' .
-            'if(!window.vtCourseItems)return;' .
-            'var isEditing=document.body.classList.contains("editing");' .
-            'Object.keys(window.vtCourseItems).forEach(function(cmid){' .
-            'var cfg=window.vtCourseItems[cmid];' .
-            'var li=findModuleLi(cmid);' .
-            'if(!li)return;' .
-            'if(!li.classList.contains("subtile")&&!li.classList.contains("vt-tiles-fullwidth-row")){' .
-            'if(cfg.mode===2){' .
-            'li.classList.remove("vt-mode-card-popup");' .
-            'if(!li.classList.contains("vt-mode-inline-embed"))li.classList.add("vt-mode-inline-embed");' .
-            '}else if(cfg.mode===1){' .
-            'li.classList.remove("vt-mode-inline-embed");' .
-            'if(!li.classList.contains("vt-mode-card-popup"))li.classList.add("vt-mode-card-popup");' .
-            '}else{' .
-            'li.classList.remove("vt-mode-inline-embed","vt-mode-card-popup");' .
-            '}' .
-            'return;' .
-            '}' .
-            'if(cfg.mode===0){' .
-            'li.classList.remove("vt-enhanced-subtile","vt-mode-card-popup","vt-mode-inline-embed");' .
-            'delete li.dataset.vtUpgraded;' .
-            'var oldTw=li.querySelector(".vt-subtile-thumb-wrap");' .
-            'if(oldTw)oldTw.remove();' .
-            'var oldBw=li.querySelector(".vt-subtile-progress-wrap");' .
-            'if(oldBw)oldBw.remove();' .
-            'var oldCard=li.querySelector(".vt-popup-tile-card, .vt-course-card, .vt-course-inline-embed");' .
-            'if(oldCard)oldCard.remove();' .
-            'var lnks=li.querySelectorAll("a[onclick]");' .
-            'for(var k=0;k<lnks.length;k++){' .
-            'if((lnks[k].getAttribute("onclick")||"").indexOf("videotrackOpenPopup")!==-1){' .
-            'lnks[k].removeAttribute("onclick");' .
-            '}' .
-            '}' .
-            'return;' .
-            '}' .
-            'if(isEditing||li.dataset.vtUpgraded==="1")return;' .
-            'if(cfg.mode===2){' .
-            'li.dataset.vtUpgraded="1";' .
-            'li.classList.remove("subtile");' .
-            'li.classList.add("vt-tiles-fullwidth-row");' .
-            'if(li.parentNode){li.parentNode.appendChild(li);}' .
-            'var wrap=document.createElement("div");' .
-            'wrap.className="vt-course-inline-embed";' .
-            'var ifr=document.createElement("iframe");' .
-            'ifr.id="vt-inline-iframe-"+cmid;' .
-            'ifr.src=cfg.embedurl;' .
-            'ifr.className="vt-course-inline-iframe";' .
-            'ifr.setAttribute("allowfullscreen","true");' .
-            'ifr.setAttribute("allow","autoplay; fullscreen");' .
-            'ifr.setAttribute("scrolling","no");' .
-            'wrap.appendChild(ifr);' .
-            'li.innerHTML="";' .
-            'li.appendChild(wrap);' .
-            '}else if(cfg.mode===1){' .
-            'li.dataset.vtUpgraded="1";' .
-            'li.classList.add("vt-enhanced-subtile");' .
-            'li.style.setProperty("--vt-accent",cfg.accent);' .
-            'var tSec=cfg.thumbsec||2.5;' .
-            'var tw=document.createElement("div");' .
-            'tw.className="vt-subtile-thumb-wrap";' .
-            'if(cfg.thumbtype==="image"&&cfg.thumburl){' .
-            'var img=document.createElement("img");' .
-            'img.className="vt-subtile-thumb-media";' .
-            'img.src=cfg.thumburl;' .
-            'img.alt=cfg.name;' .
-            'img.loading="lazy";' .
-            'img.onerror=function(){this.style.display="none";tw.classList.add("vt-subtile-thumb-fallback");};' .
-            'tw.appendChild(img);' .
-            '}else if(cfg.thumbtype==="video"&&cfg.thumburl){' .
-            'var vid=document.createElement("video");' .
-            'vid.className="vt-subtile-thumb-media";' .
-            'vid.src=cfg.thumburl.indexOf("#")===-1?(cfg.thumburl+"#t="+tSec):cfg.thumburl;' .
-            'vid.muted=true;' .
-            'vid.playsInline=true;' .
-            'vid.preload="metadata";' .
-            'vid.setAttribute("muted","");' .
-            'vid.setAttribute("playsinline","");' .
-            'vid.addEventListener("loadeddata",function(){try{if(this.currentTime<0.2)this.currentTime=tSec;}catch(e){}});' .
-            'tw.appendChild(vid);' .
-            '}else{' .
-            'tw.classList.add("vt-subtile-thumb-fallback");' .
-            '}' .
-            'var ov=document.createElement("div");' .
-            'ov.className="vt-subtile-thumb-overlay";' .
-            'var pb=document.createElement("span");' .
-            'pb.className="vt-subtile-play-badge";' .
-            'var pbi=document.createElement("i");' .
-            'pbi.className="fa fa-play";' .
-            'pb.appendChild(pbi);' .
-            'ov.appendChild(pb);' .
-            'tw.appendChild(ov);' .
-            'li.appendChild(tw);' .
-            'var bar=document.createElement("div");' .
-            'bar.className="vt-subtile-progress-wrap";' .
-            'var meta=document.createElement("div");' .
-            'meta.className="vt-subtile-progress-meta";' .
-            'var sp=document.createElement("span");' .
-            'sp.className="vt-subtile-video-title";' .
-            'sp.textContent=cfg.name;' .
-            'sp.title=cfg.name;' .
-            'var st=document.createElement("strong");' .
-            'st.textContent=cfg.pct+"%";' .
-            'meta.appendChild(sp);' .
-            'meta.appendChild(st);' .
-            'var tr=document.createElement("div");' .
-            'tr.className="vt-subtile-progress-track";' .
-            'var fl=document.createElement("div");' .
-            'fl.className="vt-subtile-progress-fill";' .
-            'fl.style.width=cfg.pct+"%";' .
-            'tr.appendChild(fl);' .
-            'bar.appendChild(meta);' .
-            'bar.appendChild(tr);' .
-            'li.appendChild(bar);' .
-            '}' .
-            '});' .
-            '};' .
-            'document.addEventListener("click",function(ev){' .
-            'if(ev.target.closest(".vt-course-modal-close")||ev.target.classList.contains("vt-course-modal-backdrop")){' .
-            'ev.preventDefault();' .
-            'ev.stopPropagation();' .
-            'window.videotrackClosePopup();' .
-            'return;' .
-            '}' .
-            'if(!window.vtCourseItems||document.body.classList.contains("editing"))return;' .
-            'var li=ev.target.closest("li.activity.videotrack");' .
-            'if(!li)return;' .
-            'if(ev.target.closest(".activity-actions, .editing, .dropdown, ' .
-            '.cm-edit-action, .completioncheckbox, [data-action]"))return;' .
-            'var cmid=0;' .
-            'if(li.id&&li.id.indexOf("module-")===0){cmid=parseInt(li.id.replace("module-",""),10);}' .
-            'if(!cmid&&li.dataset&&li.dataset.cmid){cmid=parseInt(li.dataset.cmid,10);}' .
-            'if(!cmid||!window.vtCourseItems[cmid])return;' .
-            'var itemCfg=window.vtCourseItems[cmid];' .
-            'if(itemCfg.mode===1){' .
-            'ev.preventDefault();' .
-            'ev.stopPropagation();' .
-            'if(ev.stopImmediatePropagation)ev.stopImmediatePropagation();' .
-            'window.videotrackOpenPopup(cmid);' .
-            '}else if(itemCfg.mode===0&&li.classList.contains("subtile")){' .
-            'ev.preventDefault();' .
-            'ev.stopPropagation();' .
-            'if(ev.stopImmediatePropagation)ev.stopImmediatePropagation();' .
-            'window.location.href=itemCfg.viewurl;' .
-            '}' .
-            '},true);' .
-            'document.addEventListener("keydown",function(ev){' .
-            'if(ev.key==="Escape"||ev.keyCode===27){window.videotrackClosePopup();}' .
-            '});' .
-            'upgradeTilesSubtiles();' .
-            'setInterval(upgradeTilesSubtiles,400);' .
-            '})();';
-
-        $PAGE->requires->js_init_code($js);
+        // Dispatch in small batches so js_call_amd arguments always remain well below Moodle's 1 KB limit.
+        $batch = [];
+        foreach ($compactitems as $entry) {
+            $candidate = array_merge($batch, [$entry]);
+            if (!empty($batch) && strlen((string)json_encode([$viewbaseurl, $candidate])) > 900) {
+                $PAGE->requires->js_call_amd('mod_videotrack/course', 'init', [$viewbaseurl, $batch]);
+                $batch = [$entry];
+            } else {
+                $batch = $candidate;
+            }
+        }
+        if (!empty($batch)) {
+            $PAGE->requires->js_call_amd('mod_videotrack/course', 'init', [$viewbaseurl, $batch]);
+        }
     } catch (Throwable $e) {
         // Ignore if course context is not ready.
         unset($e);
@@ -573,7 +290,7 @@ function videotrack_inject_course_js(int $courseid): void {
 }
 
 /**
- * Hook called by Moodle on every course page load (including format_tiles) to extend course navigation.
+ * Hook called by Moodle when building course navigation; initializes course AMD only on course/section view pages.
  *
  * @param navigation_node $navigation The navigation node.
  * @param stdClass $course The course object.
@@ -581,7 +298,14 @@ function videotrack_inject_course_js(int $courseid): void {
  * @return void
  */
 function videotrack_extend_navigation_course($navigation, $course, $context) {
-    if (!empty($course->id)) {
+    global $PAGE;
+
+    if (empty($course->id) || !isset($PAGE)) {
+        return;
+    }
+
+    $pagetype = (string)($PAGE->pagetype ?? '');
+    if (strpos($pagetype, 'course-view-') === 0 || strpos($pagetype, 'section-view-') === 0) {
         videotrack_inject_course_js((int)$course->id);
     }
 }
@@ -806,18 +530,34 @@ function videotrack_extract_heygen_url($url, ?curl $curlclient = null) {
     $curl->setopt([
         'CURLOPT_USERAGENT' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' .
             '(KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+        'CURLOPT_SSL_VERIFYPEER' => true,
+        'CURLOPT_SSL_VERIFYHOST' => 2,
         'CURLOPT_TIMEOUT' => 10,
         'CURLOPT_FOLLOWLOCATION' => false,
         'CURLOPT_MAXREDIRS' => 0,
     ]);
     $content = $curl->get($url);
 
-    if (is_string($content) && preg_match_all('#https://resource2[.]heygen[.]ai[^"<>]+?[.]mp4#i', $content, $matches)) {
-        if (!empty($matches[0])) {
-            $extracted = $matches[0][0];
-            $unicodeamp = chr(92) . 'u0026';
-            $extracted = str_replace($unicodeamp, '&', $extracted);
-            return $extracted;
+    if (
+        is_string($content)
+        && preg_match_all('#https://resource2[.]heygen[.]ai/[^"\'<>\s]+?[.]mp4(?:[?][^"\'<>\s]*)?#i', $content, $matches)
+    ) {
+        foreach ($matches[0] as $candidate) {
+            $decoded = str_replace('\u0026', '&', $candidate);
+            $sanitized = videotrack_sanitize_video_url($decoded);
+            if ($sanitized === '') {
+                continue;
+            }
+            $parts = parse_url($sanitized);
+            if (
+                is_array($parts)
+                && strtolower($parts['scheme'] ?? '') === 'https'
+                && strtolower($parts['host'] ?? '') === 'resource2.heygen.ai'
+                && empty($parts['user'])
+                && (empty($parts['port']) || (int)$parts['port'] === 443)
+            ) {
+                return $sanitized;
+            }
         }
     }
 
@@ -862,7 +602,6 @@ function videotrack_process_video_url($url) {
  */
 function videotrack_add_instance($videotrack, $mform = null) {
     global $DB;
-    videotrack_ensure_schema_columns();
 
     $videotrack->timecreated = time();
     $videotrack->timemodified = $videotrack->timecreated;
@@ -884,10 +623,6 @@ function videotrack_add_instance($videotrack, $mform = null) {
     }
 
     $id = $DB->insert_record('videotrack', $videotrack);
-
-    if (!empty($videotrack->coursemodule) && $videotrack->displaymode > 0) {
-        videotrack_sync_cm_showdescription((int)$videotrack->coursemodule, (int)$videotrack->displaymode);
-    }
 
     $context = context_module::instance($videotrack->coursemodule);
 
@@ -940,7 +675,6 @@ function videotrack_add_instance($videotrack, $mform = null) {
  */
 function videotrack_update_instance($videotrack, $mform = null) {
     global $DB;
-    videotrack_ensure_schema_columns();
 
     $videotrack->timemodified = time();
     $videotrack->id = $videotrack->instance;
@@ -964,10 +698,6 @@ function videotrack_update_instance($videotrack, $mform = null) {
     }
 
     $DB->update_record('videotrack', $videotrack);
-
-    if (!empty($videotrack->coursemodule) && $videotrack->displaymode > 0) {
-        videotrack_sync_cm_showdescription((int)$videotrack->coursemodule, (int)$videotrack->displaymode);
-    }
 
     $context = context_module::instance($videotrack->coursemodule);
 
@@ -1190,6 +920,8 @@ function mod_videotrack_pluginfile($course, $cm, $context, $filearea, $args, $fo
  */
 function videotrack_supports($feature) {
     switch ($feature) {
+        case FEATURE_GROUPS:
+            return true;
         case FEATURE_MOD_INTRO:
             return true;
         case FEATURE_SHOW_DESCRIPTION:
@@ -1210,6 +942,215 @@ function videotrack_supports($feature) {
 }
 
 /**
+ * Returns active enrolled users visible in the progress report, enforcing separate-groups mode.
+ *
+ * @param context_module $context Module context.
+ * @param stdClass|cm_info $cm Course module object.
+ * @param array $allprogress Progress records indexed by userid.
+ * @param int|null $groupoverride Optional explicit group ID override (null resolves via groups_get_activity_group).
+ * @return array Filtered user records.
+ */
+function videotrack_get_report_users(
+    context_module $context,
+    $cm,
+    array $allprogress,
+    ?int $groupoverride = null
+): array {
+    $groupmode = groups_get_activity_groupmode($cm);
+    $currentgroup = ($groupoverride !== null) ? $groupoverride : (int)groups_get_activity_group($cm, true);
+
+    if (
+        $groupmode == SEPARATEGROUPS
+        && empty($currentgroup)
+        && !has_capability('moodle/site:accessallgroups', $context)
+    ) {
+        return [];
+    }
+
+    $userfields = 'u.id, u.picture, u.firstname, u.lastname, u.firstnamephonetic, ' .
+        'u.lastnamephonetic, u.middlename, u.alternatename, u.imagealt, u.email';
+    if (class_exists(\core_user\fields::class)) {
+        $userfields = \core_user\fields::for_userpic()
+            ->including('firstname', 'lastname')
+            ->get_sql('u', false, '', '', false)
+            ->selects;
+    }
+
+    $users = get_enrolled_users(
+        $context,
+        'mod/videotrack:view',
+        (int)$currentgroup,
+        $userfields,
+        null,
+        0,
+        0,
+        true
+    );
+
+    if (empty($users)) {
+        return [];
+    }
+
+    $staffmanage = get_users_by_capability($context, 'moodle/course:manageactivities', 'u.id');
+    $staffreport = get_users_by_capability($context, 'mod/videotrack:viewreport', 'u.id');
+
+    foreach ($users as $key => $user) {
+        if (isset($staffmanage[$user->id]) || isset($staffreport[$user->id])) {
+            $hasactiveprogress = isset($allprogress[$user->id]) && (int)$allprogress[$user->id]->highestpercent > 0;
+            if (!$hasactiveprogress) {
+                unset($users[$key]);
+            }
+        }
+    }
+
+    return $users;
+}
+
+/**
+ * Reads the duration in whole seconds from a locally uploaded ISO BMFF (MP4/MOV/M4V) video file, if present.
+ *
+ * @param int $contextid Module context ID.
+ * @return int Detected duration in seconds (> 0), or 0 if unavailable.
+ */
+function videotrack_detect_local_video_duration(int $contextid): int {
+    $fs = get_file_storage();
+    $files = $fs->get_area_files($contextid, 'mod_videotrack', 'video', 0, 'sortorder', false);
+    if (empty($files)) {
+        return 0;
+    }
+
+    foreach ($files as $file) {
+        if ($file->is_directory()) {
+            continue;
+        }
+        $filesize = (int)$file->get_filesize();
+        if ($filesize < 32) {
+            continue;
+        }
+        $handle = $file->get_content_file_handle();
+        if (!is_resource($handle)) {
+            continue;
+        }
+        try {
+            $duration = videotrack_parse_mp4_duration_from_stream($handle, $filesize);
+            if ($duration > 0) {
+                return $duration;
+            }
+        } finally {
+            fclose($handle);
+        }
+    }
+
+    return 0;
+}
+
+/**
+ * Parses the moov/mvhd duration from a seekable ISO BMFF (MP4/M4V/MOV) file stream.
+ *
+ * @param resource $handle Open binary stream handle.
+ * @param int $filesize Total stream length in bytes.
+ * @return int Duration in whole seconds, or 0 if not found.
+ */
+function videotrack_parse_mp4_duration_from_stream($handle, int $filesize): int {
+    $offset = 0;
+    $maxboxes = 64;
+
+    for ($i = 0; $i < $maxboxes && ($offset + 8) <= $filesize; $i++) {
+        if (fseek($handle, $offset) !== 0) {
+            return 0;
+        }
+        $header = fread($handle, 8);
+        if ($header === false || strlen($header) < 8) {
+            return 0;
+        }
+        $unpacked = unpack('Nsize/a4type', $header);
+        $boxsize = (int)$unpacked['size'];
+        $boxtype = $unpacked['type'];
+        $headersize = 8;
+
+        if ($boxsize === 1) {
+            $ext = fread($handle, 8);
+            if ($ext === false || strlen($ext) < 8) {
+                return 0;
+            }
+            $boxsize = (int)unpack('Jsize', $ext)['size'];
+            $headersize = 16;
+        } else if ($boxsize === 0) {
+            $boxsize = $filesize - $offset;
+        }
+
+        if ($boxsize < $headersize || ($offset + $boxsize) > $filesize) {
+            return 0;
+        }
+
+        if ($boxtype === 'moov') {
+            $moovend = $offset + $boxsize;
+            $childoffset = $offset + $headersize;
+            for ($j = 0; $j < $maxboxes && ($childoffset + 8) <= $moovend; $j++) {
+                if (fseek($handle, $childoffset) !== 0) {
+                    return 0;
+                }
+                $cheader = fread($handle, 8);
+                if ($cheader === false || strlen($cheader) < 8) {
+                    return 0;
+                }
+                $cunpacked = unpack('Nsize/a4type', $cheader);
+                $csize = (int)$cunpacked['size'];
+                $ctype = $cunpacked['type'];
+                $cheadersize = 8;
+
+                if ($csize === 1) {
+                    $cext = fread($handle, 8);
+                    if ($cext === false || strlen($cext) < 8) {
+                        return 0;
+                    }
+                    $csize = (int)unpack('Jsize', $cext)['size'];
+                    $cheadersize = 16;
+                } else if ($csize === 0) {
+                    $csize = $moovend - $childoffset;
+                }
+
+                if ($csize < $cheadersize || ($childoffset + $csize) > $moovend) {
+                    return 0;
+                }
+
+                if ($ctype === 'mvhd') {
+                    $payloadlen = min(32, $csize - $cheadersize);
+                    if ($payloadlen < 20) {
+                        return 0;
+                    }
+                    $payload = fread($handle, $payloadlen);
+                    if ($payload === false || strlen($payload) < 20) {
+                        return 0;
+                    }
+                    $version = ord($payload[0]);
+                    if ($version === 0) {
+                        $fields = unpack('Ntimescale/Nduration', substr($payload, 12, 8));
+                    } else if ($version === 1 && strlen($payload) >= 32) {
+                        $fields = unpack('Ntimescale/Jduration', substr($payload, 20, 12));
+                    } else {
+                        return 0;
+                    }
+                    $timescale = (int)$fields['timescale'];
+                    $rawduration = (int)$fields['duration'];
+                    if ($timescale > 0 && $rawduration > 0) {
+                        return max(1, (int)round($rawduration / $timescale));
+                    }
+                    return 0;
+                }
+
+                $childoffset += $csize;
+            }
+            return 0;
+        }
+
+        $offset += $boxsize;
+    }
+
+    return 0;
+}
+
+/**
  * Callback used by Moodle course cache (modinfo) to populate custom completion rules and display mode.
  *
  * @param stdClass $coursemodule The coursemodule object.
@@ -1225,11 +1166,6 @@ function videotrack_get_coursemodule_info($coursemodule) {
 
     $displaymode = isset($videotrack->displaymode) ? (int)$videotrack->displaymode : 0;
 
-    if ($displaymode > 0 && empty($coursemodule->showdescription)) {
-        videotrack_sync_cm_showdescription((int)$coursemodule->id, $displaymode);
-        $coursemodule->showdescription = 1;
-    }
-
     $result = new cached_cm_info();
     $result->name = $videotrack->name;
 
@@ -1241,12 +1177,23 @@ function videotrack_get_coursemodule_info($coursemodule) {
         $result->customdata['customcompletionrules']['targetpercent'] = (int)$videotrack->targetpercent;
     }
 
+    $rawaccent = videotrack_sanitize_accentcolor($videotrack->accentcolor ?? '');
+    $accent = ($rawaccent !== '') ? $rawaccent : '#0ea5e9';
+    $thumbinfo = ($displaymode === 1)
+        ? videotrack_resolve_subtile_thumb($videotrack, (int)$coursemodule->id)
+        : ['thumbtype' => 'none', 'thumburl' => ''];
+
     $result->customdata['displaymode'] = $displaymode;
+    $result->customdata['accentcolor'] = $accent;
+    $result->customdata['thumbtype'] = $thumbinfo['thumbtype'];
+    $result->customdata['thumburl'] = $thumbinfo['thumburl'];
 
     if ($displaymode === 1) {
         $popupurl = (new moodle_url('/mod/videotrack/view.php', ['id' => $coursemodule->id, 'inpopup' => 1]))->out(false);
-        $result->onclick = 'if(window.videotrackOpenPopup){return window.videotrackOpenPopup(' .
-            (int)$coursemodule->id . ',"' . s($popupurl) . '",this.textContent||"");}';
+        $result->onclick = s(
+            'if(window.videotrackOpenPopup){return window.videotrackOpenPopup(' .
+            (int)$coursemodule->id . ',' . json_encode($popupurl) . ',this.textContent||"");}'
+        );
     }
 
     return $result;
@@ -1275,8 +1222,10 @@ function videotrack_cm_info_dynamic(cm_info $cm) {
         $cm->set_extra_classes('vt-mode-card-popup');
         $popupurl = (new moodle_url('/mod/videotrack/view.php', ['id' => $cm->id, 'inpopup' => 1]))->out(false);
         $cm->set_on_click(
-            'if(window.videotrackOpenPopup){return window.videotrackOpenPopup(' .
-            (int)$cm->id . ',"' . s($popupurl) . '",this.textContent||"");}'
+            s(
+                'if(window.videotrackOpenPopup){return window.videotrackOpenPopup(' .
+                (int)$cm->id . ',' . json_encode($popupurl) . ',this.textContent||"");}'
+            )
         );
     } else if ($displaymode === 2) {
         $cm->set_extra_classes('vt-mode-inline-embed');
@@ -1291,33 +1240,30 @@ function videotrack_cm_info_dynamic(cm_info $cm) {
  * @return void
  */
 function videotrack_cm_info_view(cm_info $cm) {
-    global $DB, $USER;
+    global $USER;
 
     if (!$cm->uservisible) {
         return;
     }
 
-    $videotrack = $DB->get_record('videotrack', ['id' => $cm->instance]);
-    if (!$videotrack) {
+    $meta = videotrack_resolve_cm_card_metadata($cm);
+    $displaymode = (int)$meta['mode'];
+    if ($displaymode === 0) {
         return;
     }
 
     videotrack_inject_course_js((int)$cm->course);
 
-    $displaymode = isset($videotrack->displaymode) ? (int)$videotrack->displaymode : 0;
-    if ($displaymode === 0) {
-        return;
-    }
-
-    $rawaccent = videotrack_sanitize_accentcolor($videotrack->accentcolor ?? '');
-    $accent = ($rawaccent !== '') ? $rawaccent : '#0ea5e9';
-    $introhtml = ($cm->showdescription && trim((string)$videotrack->intro) !== '')
-        ? format_module_intro('videotrack', $videotrack, $cm->id, false)
+    $accent = $meta['accent'];
+    $existingcontent = (string)$cm->content;
+    $introhtml = ($cm->showdescription && strpos($existingcontent, 'vt-course-') === false)
+        ? $existingcontent
         : '';
 
     if ($displaymode === 1) {
-        // Mode 1: Exact format_tiles style Thumbnail Card that opens the player in a modal popup.
-        $progress = $DB->get_record('videotrack_progress', ['videotrackid' => $videotrack->id, 'userid' => $USER->id]);
+        // Mode 1: Thumbnail Card that opens the player in a modal popup.
+        $progressmap = videotrack_get_course_progress_map((int)$cm->course, (int)($USER->id ?? 0));
+        $progress = $progressmap[$cm->instance] ?? null;
         $pct = $progress ? (int)$progress->highestpercent : 0;
         $thumbsec = ($progress && !empty($progress->highesttime) && (float)$progress->highesttime > 1.5)
             ? round((float)$progress->highesttime, 1)
@@ -1325,23 +1271,21 @@ function videotrack_cm_info_view(cm_info $cm) {
         $popupurl = (new moodle_url('/mod/videotrack/view.php', ['id' => $cm->id, 'inpopup' => 1]))->out(false);
         $modalid = 'vt-popup-modal-' . (int)$cm->id;
         $iframeid = 'vt-popup-iframe-' . (int)$cm->id;
-        $cleanname = format_string($videotrack->name);
+        $cleanname = $cm->get_formatted_name();
         $safetitleattr = s($cleanname);
-        $thumbinfo = videotrack_resolve_subtile_thumb($videotrack, (int)$cm->id);
-        $thumbtype = $thumbinfo['thumbtype'];
-        $thumburl = $thumbinfo['thumburl'];
+        $thumbtype = $meta['thumbtype'];
+        $thumburl = $meta['thumburl'];
+        $closelabel = s(get_string('close', 'mod_videotrack'));
 
         $thumbmediahtml = '';
         $thumbfallbackclass = '';
         if ($thumbtype === 'image' && $thumburl !== '') {
             $thumbmediahtml = '<img class="vt-subtile-thumb-media" src="' . s($thumburl) . '" ' .
-                'alt="' . $safetitleattr . '" loading="lazy" data-fb="vt-subtile-thumb-fallback" ' .
-                'onerror="this.hidden=true;this.parentNode.classList.add(this.dataset.fb);">';
+                'alt="' . $safetitleattr . '" loading="lazy" data-fb="vt-subtile-thumb-fallback">';
         } else if ($thumbtype === 'video' && $thumburl !== '') {
             $videosrc = (strpos($thumburl, '#') === false) ? ($thumburl . '#t=' . $thumbsec) : $thumburl;
             $thumbmediahtml = '<video class="vt-subtile-thumb-media" src="' . s($videosrc) . '" ' .
-                'muted playsinline preload="metadata" ' .
-                'onloadeddata="try{if(this.currentTime<0.2)this.currentTime=' . $thumbsec . ';}catch(e){}"></video>';
+                'muted playsinline preload="metadata" data-thumbsec="' . $thumbsec . '"></video>';
         } else {
             $thumbfallbackclass = ' vt-subtile-thumb-fallback';
         }
@@ -1349,14 +1293,11 @@ function videotrack_cm_info_view(cm_info $cm) {
         $html = $introhtml;
         $html .= '<div class="vt-popup-tile-card vt-course-card" style="--vt-accent: ' . s($accent) . ';" ' .
             'data-cmid="' . (int)$cm->id . '" data-modal="' . s($modalid) . '" data-iframe="' . s($iframeid) . '" ' .
-            'data-src="' . s($popupurl) . '" data-title="' . $safetitleattr . '" ' .
-            'onclick="if(window.videotrackOpenPopup){' .
-            'return window.videotrackOpenPopup(this.dataset.cmid,this.dataset.src,this.dataset.title);}' .
-            'return false;">';
+            'data-src="' . s($popupurl) . '" data-title="' . $safetitleattr . '">';
         $html .= '  <div class="vt-popup-tile-thumb vt-course-card-thumb' . $thumbfallbackclass . '">';
         $html .= $thumbmediahtml;
         $html .= '    <div class="vt-subtile-thumb-overlay">';
-        $html .= '      <span class="vt-subtile-play-badge"><i class="fa fa-play"></i></span>';
+        $html .= '      <span class="vt-subtile-play-badge"><i class="fa fa-play" aria-hidden="true"></i></span>';
         $html .= '    </div>';
         $html .= '  </div>';
         $html .= '  <div class="vt-popup-tile-footer vt-course-card-footer">';
@@ -1369,13 +1310,11 @@ function videotrack_cm_info_view(cm_info $cm) {
         $html .= '</div>';
 
         // Lightweight Modal Overlay for Popup Player.
-        $html .= '<div id="' . $modalid . '" class="vt-course-modal-backdrop" style="display:none;" ' .
-            'onclick="if(event.target===this&&window.videotrackClosePopup){window.videotrackClosePopup();}">';
+        $html .= '<div id="' . $modalid . '" class="vt-course-modal-backdrop" style="display:none;">';
         $html .= '  <div class="vt-course-modal-dialog">';
         $html .= '    <div class="vt-course-modal-header">';
         $html .= '      <span class="vt-course-modal-title">' . $cleanname . '</span>';
-        $html .= '      <button type="button" class="vt-course-modal-close" ' .
-            'onclick="if(window.videotrackClosePopup){window.videotrackClosePopup();}">&times;</button>';
+        $html .= '      <button type="button" class="vt-course-modal-close" aria-label="' . $closelabel . '">&times;</button>';
         $html .= '    </div>';
         $html .= '    <div class="vt-course-modal-body">';
         $html .= '      <iframe id="' . $iframeid . '" src="about:blank" ' .
@@ -1394,10 +1333,6 @@ function videotrack_cm_info_view(cm_info $cm) {
         $html .= '<div class="vt-course-inline-embed">';
         $html .= '  <iframe id="' . $iframeid . '" src="' . s($embedurl) . '" class="vt-course-inline-iframe" ' .
             'data-card=".videotrack-card" data-unit="px" ' .
-            'onload="try{var d=this.contentWindow.document;var c=d.querySelector(this.dataset.card);' .
-            'var r=c?c.getBoundingClientRect():null;' .
-            'var h=r?Math.ceil(r.bottom)+20:Math.max(d.body.scrollHeight,d.documentElement.scrollHeight);' .
-            'if(h>250)this.style.height=h+this.dataset.unit;}catch(e){}" ' .
             'allowfullscreen="true" allow="autoplay; fullscreen" scrolling="no"></iframe>';
         $html .= '</div>';
 

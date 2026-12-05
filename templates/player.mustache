@@ -29,6 +29,7 @@
         "isgdrive": false,
         "hascaptions": false,
         "captionsurl": "",
+        "captionslang": "en",
         "hastranscription": false,
         "transcriptiontext": "",
         "transcriptiontitle": "Transcription",
@@ -202,7 +203,7 @@
         {{#showresumebutton}}
             <!-- Resume Overlay -->
             <div id="vt-resume-overlay" style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 10;">
-                <button id="vt-resume-btn" onclick="if(window.videotrackResume) window.videotrackResume(); return false;">
+                <button type="button" id="vt-resume-btn">
                     <i class="fa fa-play"></i> {{ resumebtntext }}
                 </button>
             </div>
@@ -227,8 +228,8 @@
                         </div>
                         <span>{{{ manualresumehint }}}</span>
                     </div>
-                    <button type="button" onclick="document.getElementById('vt-resume-hint-alert').style.display='none';" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; padding: 8px; border-radius: 4px; transition: color 0.2s;" onmouseover="this.style.color='#334155'" onmouseout="this.style.color='#94a3b8'" title="Cerrar">
-                        <i class="fa fa-times" style="font-size: 1.1rem;"></i>
+                    <button type="button" id="vt-close-resume-hint" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; padding: 8px; border-radius: 4px; transition: color 0.2s;" title="{{#str}}close, mod_videotrack{{/str}}" aria-label="{{#str}}close, mod_videotrack{{/str}}">
+                        <i class="fa fa-times" style="font-size: 1.1rem;" aria-hidden="true"></i>
                     </button>
                 </div>
                 {{/showresumebutton}}
@@ -244,9 +245,9 @@
                     <video id="videotrack-player" preload="metadata" playsinline style="width: 100%; max-height: var(--vt-h5-maxh, 650px); object-fit: contain; display: block;">
                         <source src="{{videourl}}" type="video/mp4">
                         {{#hascaptions}}
-                        <track id="vt-captions-track" kind="captions" src="{{captionsurl}}" srclang="en" label="Subtitles" default>
+                        <track id="vt-captions-track" kind="captions" src="{{captionsurl}}" srclang="{{captionslang}}" label="{{#str}}subtitles, mod_videotrack{{/str}}" default>
                         {{/hascaptions}}
-                        Tu navegador no soporta video HTML5.
+                        {{#str}}nohtml5video, mod_videotrack{{/str}}
                     </video>
                 </div>
             {{/isgdrive}}
@@ -270,11 +271,11 @@
             <!-- Buttons Row -->
             <div class="vt-controls-row">
                 <div class="vt-controls-left">
-                    <button class="vt-ctrl-btn vt-play-pause-btn" id="vt-play-pause-btn" title="Play/Pause">
-                        <i class="fa fa-play"></i>
+                    <button type="button" class="vt-ctrl-btn vt-play-pause-btn" id="vt-play-pause-btn" title="{{#str}}ctrl_playpause, mod_videotrack{{/str}}" aria-label="{{#str}}ctrl_playpause, mod_videotrack{{/str}}">
+                        <i class="fa fa-play" aria-hidden="true"></i>
                     </button>
-                    <button class="vt-ctrl-btn vt-mute-btn" id="vt-mute-btn" title="Mute/Unmute">
-                        <i class="fa fa-volume-up"></i>
+                    <button type="button" class="vt-ctrl-btn vt-mute-btn" id="vt-mute-btn" title="{{#str}}ctrl_mute, mod_videotrack{{/str}}" aria-label="{{#str}}ctrl_mute, mod_videotrack{{/str}}">
+                        <i class="fa fa-volume-up" aria-hidden="true"></i>
                     </button>
                 </div>
                 <div class="vt-controls-center">
@@ -283,13 +284,13 @@
                 <div class="vt-controls-right">
                     {{^isyoutube}}
                     {{#hascaptions}}
-                    <button class="vt-ctrl-btn vt-cc-btn vt-cc-active" id="vt-cc-btn" title="Subtitles/CC">
-                        <i class="fa fa-cc"></i>
+                    <button type="button" class="vt-ctrl-btn vt-cc-btn vt-cc-active" id="vt-cc-btn" title="{{#str}}ctrl_subtitles, mod_videotrack{{/str}}" aria-label="{{#str}}ctrl_subtitles, mod_videotrack{{/str}}">
+                        <i class="fa fa-cc" aria-hidden="true"></i>
                     </button>
                     {{/hascaptions}}
                     {{/isyoutube}}
-                    <button class="vt-ctrl-btn vt-fullscreen-btn" id="vt-fullscreen-btn" title="Fullscreen">
-                        <i class="fa fa-expand"></i>
+                    <button type="button" class="vt-ctrl-btn vt-fullscreen-btn" id="vt-fullscreen-btn" title="{{#str}}ctrl_fullscreen, mod_videotrack{{/str}}" aria-label="{{#str}}ctrl_fullscreen, mod_videotrack{{/str}}">
+                        <i class="fa fa-expand" aria-hidden="true"></i>
                     </button>
                 </div>
             </div>
@@ -301,15 +302,15 @@
     <div class="vt-card-footer">
         {{^isgdrive}}
         <div class="vt-reaction-bar">
-            <button class="vt-react-btn" data-reaction="heart" onclick="if(window.videotrackReact) window.videotrackReact('heart'); return false;">❤️</button>
-            <button class="vt-react-btn" data-reaction="laugh" onclick="if(window.videotrackReact) window.videotrackReact('laugh'); return false;">😂</button>
-            <button class="vt-react-btn" data-reaction="like" onclick="if(window.videotrackReact) window.videotrackReact('like'); return false;">👍</button>
-            <button class="vt-react-btn" data-reaction="wow" onclick="if(window.videotrackReact) window.videotrackReact('wow'); return false;">😲</button>
-            <button class="vt-react-btn" data-reaction="clap" onclick="if(window.videotrackReact) window.videotrackReact('clap'); return false;">👏🏼</button>
-            <button class="vt-react-btn" data-reaction="ok" onclick="if(window.videotrackReact) window.videotrackReact('ok'); return false;">👌🏼</button>
-            <button class="vt-react-btn" data-reaction="raisedhands" onclick="if(window.videotrackReact) window.videotrackReact('raisedhands'); return false;">🙌🏼</button>
-            <button class="vt-react-btn" data-reaction="thinking" onclick="if(window.videotrackReact) window.videotrackReact('thinking'); return false;">🤔</button>
-            <button class="vt-react-btn" data-reaction="rocket" onclick="if(window.videotrackReact) window.videotrackReact('rocket'); return false;">🚀</button>
+            <button type="button" class="vt-react-btn" data-reaction="heart">❤️</button>
+            <button type="button" class="vt-react-btn" data-reaction="laugh">😂</button>
+            <button type="button" class="vt-react-btn" data-reaction="like">👍</button>
+            <button type="button" class="vt-react-btn" data-reaction="wow">😲</button>
+            <button type="button" class="vt-react-btn" data-reaction="clap">👏🏼</button>
+            <button type="button" class="vt-react-btn" data-reaction="ok">👌🏼</button>
+            <button type="button" class="vt-react-btn" data-reaction="raisedhands">🙌🏼</button>
+            <button type="button" class="vt-react-btn" data-reaction="thinking">🤔</button>
+            <button type="button" class="vt-react-btn" data-reaction="rocket">🚀</button>
         </div>
         {{/isgdrive}}
 
@@ -526,6 +527,11 @@ require(['jquery'], function($) {
     $('#vt-resume-btn').on('click', function(e) {
         e.preventDefault();
         window.videotrackResume();
+    });
+
+    $('#vt-close-resume-hint').on('click', function(e) {
+        e.preventDefault();
+        $('#vt-resume-hint-alert').hide();
     });
 
     var isYouTube = {{#isyoutube}}true{{/isyoutube}}{{^isyoutube}}false{{/isyoutube}};

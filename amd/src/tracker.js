@@ -157,10 +157,16 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 var $text = $('#vt-focus-text');
                 if (isPausedByFocus) {
                     $badge.addClass('vt-focus-paused');
-                    $text.text($badge.attr('data-paused-text') || 'Paused — Focus Mode');
+                    var pausedLabel = $badge.attr('data-paused-text');
+                    if (pausedLabel) {
+                        $text.text(pausedLabel);
+                    }
                 } else {
                     $badge.removeClass('vt-focus-paused');
-                    $text.text($badge.attr('data-default-text') || 'Focus Mode');
+                    var defaultLabel = $badge.attr('data-default-text');
+                    if (defaultLabel) {
+                        $text.text(defaultLabel);
+                    }
                 }
             };
 
@@ -299,7 +305,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                             type: 'vt-progress',
                             cmid: cmid,
                             percent: pct
-                        }, '*');
+                        }, window.location.origin);
                     }
                 } catch (e) {
                     // Ignore cross-origin frame access errors.

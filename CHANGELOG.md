@@ -2,6 +2,29 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.7.3] - 2026-12-04
+
+### Security, Validation & Moodle Compliance Fixes
+* **Closes `GHSA-5f2h-pr35-63gr` (completes `mod_videotrack/VTRK-SEC-001` / Issue #9):** Eliminated direct client-supplied `percent` storage when `manualtime` is not configured (`0`) in `classes/external/save_progress.php` (`derive_unconfigured_increment()`, `compute_validated_playback_time()`, `resolve_minimum_unconfigured_duration()`), removed the `prevpercent >= 5 && prevtime >= 5` gate in `is_progress_plausible()`, tightened wall-clock playback rate bounds (`MAX_PLAYBACK_RATE = 1.5`), auto-resolved exact server duration from uploaded local MP4/MOV/M4V files (`videotrack_detect_local_video_duration()`), and derived every increment on the server from validated playback position and elapsed wall-clock time against a minimum server reference duration (`DEFAULT_UNCONFIGURED_DURATION = 60s` or historical playback ratio).
+  * **Backing PHPUnit tests (`tests/security_and_privacy_test.php`):**
+    * `test_save_progress_rejects_small_time_accumulated_increments_without_duration`
+    * `test_save_progress_detects_uploaded_mp4_duration_when_manualtime_is_zero`
+* **HeyGen TLS Verification & Strict `.mp4` Host Validation:** Enforced `CURLOPT_SSL_VERIFYPEER => true` and `CURLOPT_SSL_VERIFYHOST => 2` in `videotrack_extract_heygen_url()` and validated extracted `.mp4` URLs against the exact `resource2.heygen.ai` HTTPS host (`test_heygen_url_validation_allows_exact_https_heygen_host`).
+* **Separate-Groups & Active Enrolment Enforcement in Progress Report:** Added `FEATURE_GROUPS` support and `videotrack_get_report_users()` in `lib.php` / `report.php` so non-editing teachers without `moodle/site:accessallgroups` only see active learners in their own group (`test_report_users_enforces_separate_groups_and_active_enrolments`), and marked `mod/videotrack:viewreport` with `RISK_PERSONAL` in `db/access.php`.
+* **Course-Page AMD Migration, `MutationObserver` & N+1 Query Elimination:**
+  * Migrated course-page JavaScript out of `js_init_code()` into a compiled AMD module (`mod_videotrack/course` in `amd/src/course.js`) loaded exclusively on course/section view pages (`course-view-*`, `section-view-*`), replacing the 400 ms `setInterval` polling loop with a `MutationObserver` and removing inline `onclick`/`onerror`/`onloadeddata`/`onload` HTML attributes.
+  * Cached display-mode and thumbnail metadata in `cached_cm_info::$customdata` and consolidated learner progress lookups into a single per-request SQL query (`videotrack_get_course_progress_map()`).
+* **Full `userinfo` Backup & Restore Support:** Added `videotrack_progress` and `videotrack_reactions` backup/restore support when `userinfo` is enabled (`test_backup_and_restore_preserves_learner_progress_and_reactions_with_userinfo`) and removed unused block-backup methods from `backup_videotrack_activity_task`.
+* **Moodle Core Architecture, Localization & Code Quality Fixes:**
+  * Removed runtime DDL helper `videotrack_ensure_schema_columns()` (schema is managed exclusively via `db/install.xml` and `db/upgrade.php`).
+  * Removed direct writes to `course_modules.showdescription` (`videotrack_sync_cm_showdescription()`), delegating `showdescription` to `mod_form::get_data()`, and HTML-escaped `onclick` attributes in `cached_cm_info` / `cm_info`.
+  * Removed site-wide `core_filetypes::add_type('srt')` mutation and respected `$COURSE->maxbytes` across all `filemanager` elements in `mod_form.php`.
+  * Fixed duplicate click dispatches on reaction buttons and the resume button in `templates/player.mustache` and `amd/src/reactions.js`.
+  * Localized remaining hard-coded player control labels, HTML5 fallback message, video error notice, and Privacy API reaction subcontext across `lang/en/videotrack.php` and `lang/es/videotrack.php`.
+  * Restricted `vt-progress` `postMessage` target origin to `window.location.origin` in `amd/src/tracker.js`, replaced `chr(92)` dynamic class strings with literal class references, and passed release tag inputs via `env:` in `.github/workflows/release.yml`.
+
+---
+
 ## [1.7.2] - 2026-11-28
 
 ### New Features & Accessibility
@@ -9,7 +32,7 @@ All notable changes to this project are documented in this file.
 * **Native Browser Colour Picker for Accent Colour:** Replaced the plain hex text input for **Accent colour** in `mod_form.php` with an HTML5 `<input type="color">` picker (`videotrack_normalize_colorpicker_hex()`), keeping `#0ea5e9` as the default and preserving saved custom colours.
 
 ### Security & Validation Fixes
-* **Closes `GHSA-5f2h-pr35-63gr` (completes `mod_videotrack/VTRK-SEC-001` / Issue #9):** Removed the 50-point increment gate in `classes/external/save_progress.php` (`is_progress_plausible()`) so wall-clock and playback-time validation applies to every increment. Requires an initialized baseline, enforces per-step and cumulative session wall-clock bounds (`timecreated` and `timemodified`), blocks same-second bursts (`elapsed < 1s`), derives stored progress directly from `currenttime` via `compute_percent_from_time()` when `manualtime` is configured, and limits unknown-duration jumps to `25%` with advancing `currenttime` consistency checks.
+* **Additional `GHSA-5f2h-pr35-63gr` / `mod_videotrack/VTRK-SEC-001` Hardening (fully closed in `1.7.3`):** Removed the 50-point increment gate in `classes/external/save_progress.php` (`is_progress_plausible()`) so wall-clock and playback-time validation applies to every increment. Requires an initialized baseline, enforces per-step and cumulative session wall-clock bounds (`timecreated` and `timemodified`), blocks same-second bursts (`elapsed < 1s`), derives stored progress directly from `currenttime` via `compute_percent_from_time()` when `manualtime` is configured, and limits unknown-duration jumps to `25%` with advancing `currenttime` consistency checks.
   * **Backing PHPUnit tests (`tests/security_and_privacy_test.php`):**
     * `test_save_progress_rejects_negative_percent`
     * `test_save_progress_rejects_percent_above_100`
@@ -59,7 +82,7 @@ All notable changes to this project are documented in this file.
 * **Smart 100% Completion Rounding & Queued Saves:** Normalized progress at `>= 98%` (or within the last `1.2s` of playback) to `100%` and added a queued AJAX flush (`videotrackFlushProgress`) when pausing or closing the popup modal.
 
 ### Security, Privacy & Compatibility
-* **Initial `mod_videotrack/VTRK-SEC-001` Mitigation (Issue #9, fully closed in `1.7.2` via `GHSA-5f2h-pr35-63gr`):** Added strict server-side range validation (`0..100`) and single-jump plausibility checks (`is_progress_plausible()`) in `classes/external/save_progress.php`.
+* **Initial `mod_videotrack/VTRK-SEC-001` Mitigation (Issue #9, fully closed in `1.7.3` via `GHSA-5f2h-pr35-63gr`):** Added strict server-side range validation (`0..100`) and single-jump plausibility checks (`is_progress_plausible()`) in `classes/external/save_progress.php`.
 * **Closes `mod_videotrack/VTRK-SEC-002`:** Enforced strict HTTPS host allowlist validation (`app.heygen.com`) via `parse_url()` in `lib.php`, disabled cURL redirects, and ensured URL resolution runs only on instance save/update.
 * **Closes `mod_videotrack/VTRK-PRIV-001`:** Added full Moodle Privacy API (`core_privacy`) coverage for `videotrack_reactions` (metadata, context/user discovery, export, and deletion) and cleaned up reaction records in `videotrack_delete_instance()`.
 * **Automated PHPUnit Test Suite:** Added 7 security and privacy regression tests in `tests/security_and_privacy_test.php`.

@@ -25,11 +25,14 @@ jobs:
     steps:
       - name: Call the service function
         id: add-version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
-          if [[ ! -z "${{ github.event.inputs.tag }}" ]]; then
-            TAGNAME="${{ github.event.inputs.tag }}"
-          elif [[ ! -z "${{ github.event.release.tag_name }}" ]]; then
-            TAGNAME="${{ github.event.release.tag_name }}"
+          if [[ -n "${INPUT_TAG}" ]]; then
+            TAGNAME="${INPUT_TAG}"
+          elif [[ -n "${RELEASE_TAG}" ]]; then
+            TAGNAME="${RELEASE_TAG}"
           fi
           
           if [[ -z "${TAGNAME}" ]]; then

@@ -380,6 +380,104 @@ final class security_and_privacy_test extends provider_testcase {
     }
 
     /**
+     * VTRK-SEC-001: Rejects accumulated percentage jumps with small currenttime (< 5s) when manualtime=0.
+     */
+    public function test_save_progress_rejects_small_time_accumulated_increments_without_duration(): void {
+        global $DB;
+
+        $this->resetAfterTest(true);
+        $course = $this->getDataGenerator()->create_course(['enablecompletion' => 1]);
+        $student = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $this->setUser($student);
+        $completion = new \completion_info($course);
+
+        // 1. Exact sequence reported by security review: (25, 1), (50, 2), (75, 3), (100, 4) spaced >1s apart.
+        [$vta, $cma] = $this->create_videotrack_in_course($course, [
+            'targetpercent' => 80,
+            'manualtime' => 0,
+        ]);
+        $this->assertTrue(save_progress::execute($cma->id, 0, 0)['success']);
+
+        foreach ([[25, 1], [50, 2], [75, 3], [100, 4]] as [$pct, $sec]) {
+            $proga = $DB->get_record('videotrack_progress', [
+                'videotrackid' => $vta->id,
+                'userid' => $student->id,
+            ], '*', MUST_EXIST);
+            $proga->timecreated -= 2;
+            $proga->timemodified -= 2;
+            $DB->update_record('videotrack_progress', $proga);
+
+            $res = save_progress::execute($cma->id, $pct, $sec);
+            $this->assertFalse($res['success']);
+        }
+
+        $updateda = $DB->get_record('videotrack_progress', [
+            'videotrackid' => $vta->id,
+            'userid' => $student->id,
+        ], '*', MUST_EXIST);
+        $this->assertEquals(0, (int)$updateda->highestpercent);
+        $this->assertEquals(0, (int)$updateda->highesttime);
+        $this->assertEquals(0, (int)$updateda->iscompleted);
+        $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cma, false, $student->id)->completionstate);
+
+        // 2. Grace-window sequence: (25, 4), (50, 6), (75, 8), (100, 10) spaced 1s apart must also be rejected.
+        [$vtb, $cmb] = $this->create_videotrack_in_course($course, [
+            'targetpercent' => 80,
+            'manualtime' => 0,
+        ]);
+        $this->assertTrue(save_progress::execute($cmb->id, 0, 0)['success']);
+
+        foreach ([[25, 4], [50, 6], [75, 8], [100, 10]] as [$pct, $sec]) {
+            $progb = $DB->get_record('videotrack_progress', [
+                'videotrackid' => $vtb->id,
+                'userid' => $student->id,
+            ], '*', MUST_EXIST);
+            $progb->timecreated -= 1;
+            $progb->timemodified -= 1;
+            $DB->update_record('videotrack_progress', $progb);
+
+            $res = save_progress::execute($cmb->id, $pct, $sec);
+            $this->assertFalse($res['success']);
+        }
+
+        $updatedb = $DB->get_record('videotrack_progress', [
+            'videotrackid' => $vtb->id,
+            'userid' => $student->id,
+        ], '*', MUST_EXIST);
+        $this->assertEquals(0, (int)$updatedb->highestpercent);
+        $this->assertEquals(0, (int)$updatedb->iscompleted);
+        $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cmb, false, $student->id)->completionstate);
+
+        // 3. Adaptive sequence within tolerance at currenttime < 5s derives server percent (<= 6%) instead of client percent.
+        [$vtc, $cmc] = $this->create_videotrack_in_course($course, [
+            'targetpercent' => 80,
+            'manualtime' => 0,
+        ]);
+        $this->assertTrue(save_progress::execute($cmc->id, 0, 0)['success']);
+
+        foreach ([[4, 1], [6, 2], [8, 3], [9, 4]] as [$pct, $sec]) {
+            $progc = $DB->get_record('videotrack_progress', [
+                'videotrackid' => $vtc->id,
+                'userid' => $student->id,
+            ], '*', MUST_EXIST);
+            $progc->timecreated -= 2;
+            $progc->timemodified -= 2;
+            $DB->update_record('videotrack_progress', $progc);
+
+            $res = save_progress::execute($cmc->id, $pct, $sec);
+            $this->assertTrue($res['success']);
+        }
+
+        $updatedc = $DB->get_record('videotrack_progress', [
+            'videotrackid' => $vtc->id,
+            'userid' => $student->id,
+        ], '*', MUST_EXIST);
+        $this->assertLessThanOrEqual(6, (int)$updatedc->highestpercent);
+        $this->assertEquals(0, (int)$updatedc->iscompleted);
+        $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cmc, false, $student->id)->completionstate);
+    }
+
+    /**
      * VTRK-SEC-003: Google Drive detection requires exact HTTPS drive.google.com host, not substring matches.
      */
     public function test_gdrive_url_detection_requires_exact_https_host(): void {
@@ -503,6 +601,70 @@ final class security_and_privacy_test extends provider_testcase {
 
         $resolved = videotrack_extract_heygen_url($validurl, $mockcurl);
         $this->assertSame($expectedmp4, $resolved);
+
+        // Lookalike hosts such as resource2.heygen.ai.attacker.example must be rejected.
+        $mocklookalike = $this->createMock(\curl::class);
+        $mocklookalike->expects($this->once())
+            ->method('setopt')
+            ->with($this->callback(function (array $opts): bool {
+                return !empty($opts['CURLOPT_SSL_VERIFYPEER'])
+                    && isset($opts['CURLOPT_SSL_VERIFYHOST'])
+                    && (int)$opts['CURLOPT_SSL_VERIFYHOST'] === 2;
+            }));
+        $mocklookalike->expects($this->once())
+            ->method('get')
+            ->with($validurl)
+            ->willReturn('<html><body>"https://resource2.heygen.ai.attacker.example/x.mp4"</body></html>');
+
+        $this->assertSame($validurl, videotrack_extract_heygen_url($validurl, $mocklookalike));
+    }
+
+    /**
+     * Report helper enforces separate-groups mode and excludes suspended enrolments.
+     */
+    public function test_report_users_enforces_separate_groups_and_active_enrolments(): void {
+        global $DB;
+
+        $this->resetAfterTest(true);
+        $course = $this->getDataGenerator()->create_course([
+            'groupmode' => SEPARATEGROUPS,
+            'groupmodeforce' => 1,
+        ]);
+
+        $groupa = $this->getDataGenerator()->create_group(['courseid' => $course->id, 'name' => 'Group A']);
+        $groupb = $this->getDataGenerator()->create_group(['courseid' => $course->id, 'name' => 'Group B']);
+
+        $studenta = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $studentb = $this->getDataGenerator()->create_and_enrol($course, 'student');
+        $suspended = $this->getDataGenerator()->create_user();
+        $this->getDataGenerator()->enrol_user($suspended->id, $course->id, 'student', 'manual', 0, 0, ENROL_USER_SUSPENDED);
+        $teachera = $this->getDataGenerator()->create_and_enrol($course, 'teacher');
+        $teachernogroup = $this->getDataGenerator()->create_and_enrol($course, 'teacher');
+
+        groups_add_member($groupa->id, $studenta->id);
+        groups_add_member($groupa->id, $suspended->id);
+        groups_add_member($groupa->id, $teachera->id);
+        groups_add_member($groupb->id, $studentb->id);
+
+        [, $cm] = $this->create_videotrack_in_course($course);
+        $context = \context_module::instance($cm->id);
+
+        $teacherrole = $DB->get_record('role', ['shortname' => 'teacher'], '*', MUST_EXIST);
+        assign_capability('moodle/site:accessallgroups', CAP_PREVENT, $teacherrole->id, $context->id, true);
+        accesslib_clear_all_caches_for_unit_testing();
+
+        // Non-editing teacher restricted to Group A sees only active students in Group A.
+        $this->setUser($teachera);
+        $visiblea = videotrack_get_report_users($context, $cm, [], (int)$groupa->id);
+        $this->assertArrayHasKey($studenta->id, $visiblea);
+        $this->assertArrayNotHasKey($studentb->id, $visiblea);
+        $this->assertArrayNotHasKey($suspended->id, $visiblea);
+        $this->assertArrayNotHasKey($teachera->id, $visiblea);
+
+        // Non-editing teacher with no group membership and without accessallgroups sees nobody.
+        $this->setUser($teachernogroup);
+        $visiblenone = videotrack_get_report_users($context, $cm, [], 0);
+        $this->assertSame([], $visiblenone);
     }
 
     /**
@@ -544,7 +706,7 @@ final class security_and_privacy_test extends provider_testcase {
         provider::export_user_data($approved);
         $writer = writer::with_context($context);
         $this->assertTrue($writer->has_any_data());
-        $exported = $writer->get_data(['reactions']);
+        $exported = $writer->get_data([get_string('privacy:reactions', 'mod_videotrack')]);
         $this->assertNotEmpty($exported->reactions);
         $this->assertEquals('heart', $exported->reactions[0]->reaction);
 
@@ -714,5 +876,157 @@ final class security_and_privacy_test extends provider_testcase {
         $this->assertSame('#00aaff', videotrack_normalize_colorpicker_hex('#0AF'));
         $this->assertSame('#0f6cbf', videotrack_normalize_colorpicker_hex('0F6CBF'));
         $this->assertSame('#ec4899', videotrack_normalize_colorpicker_hex('#EC4899'));
+    }
+
+    /**
+     * VTRK-SEC-001: Local uploaded MP4 files auto-resolve exact server duration even when manualtime=0.
+     */
+    public function test_save_progress_detects_uploaded_mp4_duration_when_manualtime_is_zero(): void {
+        global $DB;
+
+        [$course, $student, $videotrack, $cm] = $this->setup_activity([
+            'videourl' => '',
+            'targetpercent' => 80,
+            'manualtime' => 0,
+        ]);
+        $context = \context_module::instance($cm->id);
+        $this->setUser($student);
+
+        // Build a minimal ISO BMFF MP4 header with timescale=1000 and duration=15000 (15 seconds).
+        $ftyp = pack('Na4a4N', 16, 'ftyp', 'isom', 512);
+        $mvhdpayload = chr(0) . str_repeat(chr(0), 3) . pack('NNNN', 0, 0, 1000, 15000) . str_repeat(chr(0), 80);
+        $mvhd = pack('Na4', 8 + strlen($mvhdpayload), 'mvhd') . $mvhdpayload;
+        $moov = pack('Na4', 8 + strlen($mvhd), 'moov') . $mvhd;
+        $mp4bytes = $ftyp . $moov;
+
+        $fs = get_file_storage();
+        $fs->create_file_from_string([
+            'contextid' => $context->id,
+            'component' => 'mod_videotrack',
+            'filearea' => 'video',
+            'itemid' => 0,
+            'filepath' => '/',
+            'filename' => 'clip15s.mp4',
+        ], $mp4bytes);
+
+        $this->assertSame(15, videotrack_detect_local_video_duration($context->id));
+
+        // Legitimate 15s clip watched to 12s (80%) completes even though manualtime=0 (< 60s).
+        $this->assertTrue(save_progress::execute($cm->id, 0, 0)['success']);
+        $progress = $DB->get_record('videotrack_progress', [
+            'videotrackid' => $videotrack->id,
+            'userid' => $student->id,
+        ], '*', MUST_EXIST);
+        $progress->timecreated -= 12;
+        $progress->timemodified -= 12;
+        $DB->update_record('videotrack_progress', $progress);
+
+        $res = save_progress::execute($cm->id, 80, 12);
+        $this->assertTrue($res['success']);
+
+        $completion = new \completion_info($course);
+        $this->assertEquals(COMPLETION_COMPLETE, (int)$completion->get_data($cm, false, $student->id)->completionstate);
+    }
+
+    /**
+     * Backup and restore with userinfo preserves videotrack_progress and valid videotrack_reactions.
+     */
+    public function test_backup_and_restore_preserves_learner_progress_and_reactions_with_userinfo(): void {
+        global $CFG, $DB, $USER;
+
+        require_once($CFG->dirroot . '/backup/util/includes/backup_includes.php');
+        require_once($CFG->dirroot . '/backup/util/includes/restore_includes.php');
+
+        [$course, $student, $videotrack] = $this->setup_activity([
+            'targetpercent' => 80,
+            'manualtime' => 60,
+            'displaymode' => 1,
+            'accentcolor' => '#ec4899',
+        ]);
+
+        $now = time();
+        $DB->insert_record('videotrack_progress', (object)[
+            'videotrackid' => $videotrack->id,
+            'userid' => $student->id,
+            'highestpercent' => 85,
+            'highesttime' => 51,
+            'iscompleted' => 1,
+            'timecreated' => $now - 60,
+            'timemodified' => $now,
+        ]);
+        $DB->insert_record('videotrack_reactions', (object)[
+            'videotrackid' => $videotrack->id,
+            'userid' => $student->id,
+            'reaction' => 'heart',
+            'timeoffset' => 18,
+            'timecreated' => $now,
+        ]);
+        $DB->insert_record('videotrack_reactions', (object)[
+            'videotrackid' => $videotrack->id,
+            'userid' => $student->id,
+            'reaction' => 'invalid_code',
+            'timeoffset' => 20,
+            'timecreated' => $now,
+        ]);
+
+        $this->setAdminUser();
+        $CFG->backup_file_logger_level = \backup::LOG_NONE;
+
+        $bc = new \backup_controller(
+            \backup::TYPE_1COURSE,
+            $course->id,
+            \backup::FORMAT_MOODLE,
+            \backup::INTERACTIVE_NO,
+            \backup::MODE_GENERAL,
+            $USER->id
+        );
+        $usersetting = $bc->get_plan()->get_setting('users');
+        if ($usersetting->get_status() === \base_setting::NOT_LOCKED) {
+            $usersetting->set_value(true);
+        }
+        $bc->execute_plan();
+        $results = $bc->get_results();
+        $backupfile = $results['backup_destination'];
+        $bc->destroy();
+
+        $backupdir = 'test_videotrack_restore_' . uniqid();
+        $extractpath = make_backup_temp_directory($backupdir);
+        $fb = get_file_packer('application/vnd.moodle.backup');
+        $fb->extract_to_pathname($backupfile, $extractpath);
+        $backupfile->delete();
+
+        $newcourseid = \restore_dbops::create_new_course('Restored Course', 'RESTORED_VT', $course->category);
+        $rc = new \restore_controller(
+            $backupdir,
+            $newcourseid,
+            \backup::INTERACTIVE_NO,
+            \backup::MODE_GENERAL,
+            $USER->id,
+            \backup::TARGET_NEW_COURSE
+        );
+        $restoreusers = $rc->get_plan()->get_setting('users');
+        if ($restoreusers->get_status() === \base_setting::NOT_LOCKED) {
+            $restoreusers->set_value(true);
+        }
+        $this->assertTrue($rc->execute_precheck());
+        $rc->execute_plan();
+        $rc->destroy();
+
+        $restoredvt = $DB->get_record('videotrack', ['course' => $newcourseid], '*', MUST_EXIST);
+        $restoredprog = $DB->get_record('videotrack_progress', [
+            'videotrackid' => $restoredvt->id,
+            'userid' => $student->id,
+        ], '*', MUST_EXIST);
+        $this->assertEquals(85, (int)$restoredprog->highestpercent);
+        $this->assertEquals(51, (int)$restoredprog->highesttime);
+        $this->assertEquals(1, (int)$restoredprog->iscompleted);
+
+        $restoredreactions = array_values($DB->get_records('videotrack_reactions', [
+            'videotrackid' => $restoredvt->id,
+            'userid' => $student->id,
+        ]));
+        $this->assertCount(1, $restoredreactions);
+        $this->assertSame('heart', $restoredreactions[0]->reaction);
+        $this->assertEquals(18, (int)$restoredreactions[0]->timeoffset);
     }
 }

@@ -36,21 +36,48 @@ class backup_videotrack_activity_structure_step extends backup_activity_structur
      * @return \backup_nested_element
      */
     protected function define_structure() {
-        // XML structure element.
+        $userinfo = $this->get_setting_value('userinfo');
+
+        // XML structure elements.
         $videotrack = new backup_nested_element('videotrack', ['id'], [
             'course', 'name', 'intro', 'introformat', 'videourl', 'targetpercent',
             'isgdrive', 'manualtime', 'focusmode', 'accentcolor', 'displaymode',
             'timecreated', 'timemodified',
         ]);
 
+        $progresses = new backup_nested_element('progresses');
+        $progress = new backup_nested_element('progress', ['id'], [
+            'userid', 'highestpercent', 'highesttime', 'iscompleted', 'timecreated', 'timemodified',
+        ]);
+
+        $reactions = new backup_nested_element('reactions');
+        $reaction = new backup_nested_element('reaction', ['id'], [
+            'userid', 'reaction', 'timeoffset', 'timecreated',
+        ]);
+
+        $videotrack->add_child($progresses);
+        $progresses->add_child($progress);
+
+        $videotrack->add_child($reactions);
+        $reactions->add_child($reaction);
+
         // Connect database table fields.
         $videotrack->set_source_table('videotrack', ['id' => backup::VAR_ACTIVITYID]);
 
+        if ($userinfo) {
+            $progress->set_source_table('videotrack_progress', ['videotrackid' => backup::VAR_PARENTID]);
+            $reaction->set_source_table('videotrack_reactions', ['videotrackid' => backup::VAR_PARENTID]);
+        }
+
+        // Annotate user IDs.
+        $progress->annotate_ids('user', 'userid');
+        $reaction->annotate_ids('user', 'userid');
+
         // Backup files in 'intro', 'video', 'captions', and 'transcription' fileareas.
-        $videotrack->annotate_files('mod_videotrack', 'intro', null); // Default intro files.
-        $videotrack->annotate_files('mod_videotrack', 'video', null); // Local uploaded video files.
-        $videotrack->annotate_files('mod_videotrack', 'captions', null); // Captions files (.vtt / .srt).
-        $videotrack->annotate_files('mod_videotrack', 'transcription', null); // Transcription files (.txt).
+        $videotrack->annotate_files('mod_videotrack', 'intro', null);
+        $videotrack->annotate_files('mod_videotrack', 'video', null);
+        $videotrack->annotate_files('mod_videotrack', 'captions', null);
+        $videotrack->annotate_files('mod_videotrack', 'transcription', null);
 
         return $this->prepare_activity_structure($videotrack);
     }

@@ -37,7 +37,13 @@ class restore_videotrack_activity_structure_step extends restore_activity_struct
      */
     protected function define_structure() {
         $paths = [];
+        $userinfo = $this->get_setting_value('userinfo');
+
         $paths[] = new restore_path_element('videotrack', '/activity/videotrack');
+        if ($userinfo) {
+            $paths[] = new restore_path_element('videotrack_progress', '/activity/videotrack/progresses/progress');
+            $paths[] = new restore_path_element('videotrack_reaction', '/activity/videotrack/reactions/reaction');
+        }
 
         return $this->prepare_activity_structure($paths);
     }
@@ -69,6 +75,69 @@ class restore_videotrack_activity_structure_step extends restore_activity_struct
 
         // Map old ID to new ID.
         $this->apply_activity_instance($newitemid);
+    }
+
+    /**
+     * Process a restored learner progress record when userinfo is enabled.
+     *
+     * @param array $data Restored progress element data.
+     */
+    protected function process_videotrack_progress($data) {
+        global $DB;
+
+        $data = (object)$data;
+        $userid = $this->get_mappingid('user', $data->userid ?? 0);
+        $videotrackid = $this->get_new_parentid('videotrack');
+        if (empty($userid) || empty($videotrackid)) {
+            return;
+        }
+
+        if ($DB->record_exists('videotrack_progress', ['videotrackid' => $videotrackid, 'userid' => $userid])) {
+            return;
+        }
+
+        $record = (object)[
+            'videotrackid' => $videotrackid,
+            'userid' => $userid,
+            'highestpercent' => isset($data->highestpercent) ? max(0, min(100, (int)$data->highestpercent)) : 0,
+            'highesttime' => isset($data->highesttime) ? max(0, (int)$data->highesttime) : 0,
+            'iscompleted' => !empty($data->iscompleted) ? 1 : 0,
+            'timecreated' => $this->apply_date_offset($data->timecreated ?? time()),
+            'timemodified' => $this->apply_date_offset($data->timemodified ?? time()),
+        ];
+
+        $DB->insert_record('videotrack_progress', $record);
+    }
+
+    /**
+     * Process a restored video reaction record when userinfo is enabled.
+     *
+     * @param array $data Restored reaction element data.
+     */
+    protected function process_videotrack_reaction($data) {
+        global $DB;
+
+        $data = (object)$data;
+        $userid = $this->get_mappingid('user', $data->userid ?? 0);
+        $videotrackid = $this->get_new_parentid('videotrack');
+        if (empty($userid) || empty($videotrackid)) {
+            return;
+        }
+
+        $reaction = trim((string)($data->reaction ?? ''));
+        if (!in_array($reaction, \mod_videotrack\external\save_reaction::ALLOWED_REACTIONS, true)) {
+            return;
+        }
+
+        $record = (object)[
+            'videotrackid' => $videotrackid,
+            'userid' => $userid,
+            'reaction' => $reaction,
+            'timeoffset' => isset($data->timeoffset) ? max(0, (int)$data->timeoffset) : 0,
+            'timecreated' => $this->apply_date_offset($data->timecreated ?? time()),
+        ];
+
+        $DB->insert_record('videotrack_reactions', $record);
     }
 
     /**

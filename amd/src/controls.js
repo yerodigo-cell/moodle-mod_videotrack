@@ -20,7 +20,7 @@
  * @copyright  2026 EduPlugins Studio
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
-define(['jquery'], function($) {
+define(['jquery', 'core/str'], function($, str) {
     return {
         init: function(isYouTube) {
             var playPauseBtn = $('#vt-play-pause-btn');
@@ -332,27 +332,32 @@ define(['jquery'], function($) {
 
                 video.addEventListener('error', function() {
                     var error = video.error;
-                    var errorMsg = "Video Error Code: " + (error ? error.code : 'Unknown');
+                    var codeDetail = error ? String(error.code) : '?';
                     if (error && error.code === 1) {
-                        errorMsg += " (ABORTED)";
-                    }
-                    if (error && error.code === 2) {
-                        errorMsg += " (NETWORK)";
-                    }
-                    if (error && error.code === 3) {
-                        errorMsg += " (DECODE)";
-                    }
-                    if (error && error.code === 4) {
-                        errorMsg += " (SRC_NOT_SUPPORTED)";
+                        codeDetail += ' (ABORTED)';
+                    } else if (error && error.code === 2) {
+                        codeDetail += ' (NETWORK)';
+                    } else if (error && error.code === 3) {
+                        codeDetail += ' (DECODE)';
+                    } else if (error && error.code === 4) {
+                        codeDetail += ' (SRC_NOT_SUPPORTED)';
                     }
 
-                    var errorDiv = $('<div style="position:absolute; top:50%; left:50%; ' +
-                        'transform:translate(-50%, -50%); color:white; ' +
-                        'background:rgba(255,0,0,0.8); padding:15px; ' +
-                        'border-radius:5px; text-align:center; z-index:9999; ' +
-                        'font-weight:bold;"></div>');
-                    errorDiv.text(errorMsg);
-                    $(wrapper).append(errorDiv);
+                    var appendError = function(msg) {
+                        var errorDiv = $('<div style="position:absolute; top:50%; left:50%; ' +
+                            'transform:translate(-50%, -50%); color:white; ' +
+                            'background:rgba(255,0,0,0.8); padding:15px; ' +
+                            'border-radius:5px; text-align:center; z-index:9999; ' +
+                            'font-weight:bold;"></div>');
+                        errorDiv.text(msg);
+                        $(wrapper).append(errorDiv);
+                    };
+
+                    str.get_string('videoerror', 'mod_videotrack', codeDetail)
+                        .done(appendError)
+                        .fail(function() {
+                            appendError(codeDetail);
+                        });
                 });
 
                 $(video).on('click', togglePlay);

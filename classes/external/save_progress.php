@@ -56,7 +56,7 @@ class save_progress extends external_api {
     /**
      * Maximum tolerated playback speed multiplier for wall-clock plausibility checks.
      */
-    public const MAX_PLAYBACK_RATE = 2.5;
+    public const MAX_PLAYBACK_RATE = 1.5;
 
     /**
      * Cumulative grace window in seconds across a viewing session from baseline creation.
@@ -67,6 +67,16 @@ class save_progress extends external_api {
      * Small per-step grace window in seconds for network/rounding jitter when time has elapsed.
      */
     public const STEP_GRACE_SECONDS = 2;
+
+    /**
+     * Minimum server-side reference duration in seconds enforced when manualtime is not configured.
+     */
+    public const DEFAULT_UNCONFIGURED_DURATION = 60;
+
+    /**
+     * Maximum rounding tolerance in percentage points when duration is not configured.
+     */
+    public const UNCONFIGURED_PERCENT_TOLERANCE = 3;
 
     /**
      * Returns description of method parameters
@@ -111,7 +121,7 @@ class save_progress extends external_api {
         $videotrack = $DB->get_record(
             'videotrack',
             ['id' => $cm->instance],
-            'id, targetpercent, manualtime',
+            'id, videourl, targetpercent, manualtime',
             MUST_EXIST
         );
 
@@ -129,6 +139,10 @@ class save_progress extends external_api {
         // 2. Server-side plausibility check against prior progress (VTRK-SEC-001).
         $targetpercent = (int)$videotrack->targetpercent;
         $duration = isset($videotrack->manualtime) ? (int)$videotrack->manualtime : 0;
+        if ($duration <= 0 && trim((string)($videotrack->videourl ?? '')) === '') {
+            require_once($CFG->dirroot . '/mod/videotrack/lib.php');
+            $duration = videotrack_detect_local_video_duration($context->id);
+        }
 
         if (!self::is_progress_plausible($progress ?: null, $percent, $currenttime, $targetpercent, $duration, $now)) {
             if (!$progress) {
@@ -148,14 +162,26 @@ class save_progress extends external_api {
         $prevpercent = $progress ? (int)$progress->highestpercent : 0;
         $prevtime = ($progress && isset($progress->highesttime)) ? (int)$progress->highesttime : 0;
 
-        if ($targetpercent > 0 && $duration > 0) {
-            $verifiedpercent = self::compute_percent_from_time($currenttime, $duration);
-            $effectivepercent = max($prevpercent, $verifiedpercent);
+        if ($targetpercent > 0) {
+            $validatedtime = self::compute_validated_playback_time($progress ?: null, $currenttime, $now);
+            if ($duration > 0) {
+                $verifiedpercent = self::compute_percent_from_time($validatedtime, $duration);
+                $effectivepercent = max($prevpercent, $verifiedpercent);
+            } else {
+                $derivedincrement = self::derive_unconfigured_increment(
+                    $progress ?: null,
+                    $validatedtime,
+                    $percent,
+                    $now
+                );
+                $effectivepercent = min(100, $prevpercent + $derivedincrement);
+            }
+            $newtime = max($prevtime, $validatedtime);
         } else {
             $effectivepercent = max($prevpercent, $percent);
+            $newtime = max($prevtime, $currenttime);
         }
 
-        $newtime = max($prevtime, $currenttime);
         $completed = ($targetpercent <= 0 || $effectivepercent >= $targetpercent) ? 1 : 0;
 
         if ($progress) {
@@ -275,33 +301,132 @@ class save_progress extends external_api {
             }
         }
 
-        // When duration is known on the server, verify progress directly against playback time.
+        // When duration is known on the server, verify progress directly against validated playback time.
+        $validatedtime = self::compute_validated_playback_time($progress, $currenttime, $now);
         if ($duration > 0) {
-            $derivedpercent = self::compute_percent_from_time($currenttime, $duration);
+            $derivedpercent = self::compute_percent_from_time($validatedtime, $duration);
             if ($percentdelta > 0 && ($derivedpercent <= $prevpercent || $percent > ($derivedpercent + 5))) {
                 return false;
             }
             return true;
         }
 
-        // When duration is unknown, validate every percentage jump against currenttime advancement.
+        // When duration is unknown, validate every percentage increment against server-validated position and elapsed time.
         if ($percentdelta > 0) {
             if ($percentdelta > self::MAX_SINGLE_PERCENT_JUMP) {
                 return false;
             }
-            if ($currenttime <= 0 || $timedelta <= 0) {
+            if ($currenttime <= 0 || $timedelta <= 0 || $validatedtime <= $prevtime) {
                 return false;
             }
-            if ($prevpercent >= 5 && $prevtime >= 5) {
-                $impliedduration = ($prevtime * 100.0) / $prevpercent;
-                $expectedseconds = ($percentdelta / 100.0) * $impliedduration;
-                if ($expectedseconds > 5.0 && $timedelta < (($expectedseconds * 0.5) - 3.0)) {
-                    return false;
-                }
+            $minduration = self::resolve_minimum_unconfigured_duration($progress);
+            $maxderivedpercent = min(100, intdiv($validatedtime * 100, $minduration));
+            if (
+                $maxderivedpercent <= $prevpercent
+                || $percent > ($maxderivedpercent + self::UNCONFIGURED_PERCENT_TOLERANCE)
+            ) {
+                return false;
             }
         }
 
         return true;
+    }
+
+    /**
+     * Computes the server-validated playback position bounded by per-step and cumulative wall-clock elapsed time.
+     *
+     * @param stdClass|null $progress Existing progress record from DB, or null if none.
+     * @param int $currenttime Client-reported playback position in seconds.
+     * @param int $now Current server timestamp.
+     * @return int Validated playback position in seconds (>= 0).
+     */
+    public static function compute_validated_playback_time(?stdClass $progress, int $currenttime, int $now): int {
+        if ($progress === null || $currenttime <= 0) {
+            return 0;
+        }
+
+        $prevtime = isset($progress->highesttime) ? (int)$progress->highesttime : 0;
+        $elapsed = max(0, $now - (int)$progress->timemodified);
+        if ($elapsed < 1) {
+            return $prevtime;
+        }
+
+        $timecreated = !empty($progress->timecreated) ? (int)$progress->timecreated : (int)$progress->timemodified;
+        $totalelapsed = max(0, $now - $timecreated);
+
+        $maxstep = (int)floor($elapsed * self::MAX_PLAYBACK_RATE);
+        $maxtotal = (int)floor($totalelapsed * self::MAX_PLAYBACK_RATE);
+        $validatedstep = min(max(0, $currenttime - $prevtime), $maxstep);
+
+        return min($prevtime + $validatedstep, $maxtotal);
+    }
+
+    /**
+     * Resolves the minimum server-side reference duration (in seconds) when manualtime is not configured.
+     *
+     * @param stdClass|null $progress Existing progress record from DB, or null if none.
+     * @return int Minimum reference duration in seconds (>= DEFAULT_UNCONFIGURED_DURATION).
+     */
+    public static function resolve_minimum_unconfigured_duration(?stdClass $progress): int {
+        if ($progress === null) {
+            return self::DEFAULT_UNCONFIGURED_DURATION;
+        }
+
+        $prevpercent = (int)$progress->highestpercent;
+        $prevtime = isset($progress->highesttime) ? (int)$progress->highesttime : 0;
+        if ($prevpercent <= 0 || $prevtime <= 0) {
+            return self::DEFAULT_UNCONFIGURED_DURATION;
+        }
+
+        $historicalfloor = (int)floor((max(0, $prevtime - 1) * 100.0) / ($prevpercent + 1));
+        return max(self::DEFAULT_UNCONFIGURED_DURATION, $historicalfloor);
+    }
+
+    /**
+     * Derives the percentage increment on the server from validated playback position and elapsed time when manualtime is 0.
+     *
+     * @param stdClass|null $progress Existing progress record from DB, or null if none.
+     * @param int $validatedtime Server-validated playback position in seconds.
+     * @param int $reportedpercent Client-reported percentage used only to infer longer durations.
+     * @param int $now Current server timestamp.
+     * @return int Verified percentage increment (0..MAX_SINGLE_PERCENT_JUMP).
+     */
+    public static function derive_unconfigured_increment(
+        ?stdClass $progress,
+        int $validatedtime,
+        int $reportedpercent,
+        int $now
+    ): int {
+        if ($progress === null || $validatedtime <= 0 || $reportedpercent <= 0) {
+            return 0;
+        }
+
+        $prevpercent = (int)$progress->highestpercent;
+        $prevtime = isset($progress->highesttime) ? (int)$progress->highesttime : 0;
+        $elapsed = max(0, $now - (int)$progress->timemodified);
+        if ($elapsed < 1 || $validatedtime <= $prevtime) {
+            return 0;
+        }
+
+        // 1. Server-only upper bound derived strictly from validated position, elapsed time, and server minimum duration.
+        $minduration = self::resolve_minimum_unconfigured_duration($progress);
+        $servermaxtotal = min(100, max(0, intdiv($validatedtime * 100, $minduration)));
+
+        // 2. If the video is longer than minduration, infer the longer duration so long videos do not complete early;
+        // client-reported percent can only increase effective duration and can never inflate servermaxtotal.
+        $impliedduration = (int)floor(($validatedtime * 100.0) / $reportedpercent);
+        if ($impliedduration > $minduration) {
+            $longertotal = min(100, max(0, intdiv($validatedtime * 100, $impliedduration)));
+            $verifiedtotal = min($servermaxtotal, $longertotal);
+        } else {
+            $verifiedtotal = $servermaxtotal;
+        }
+
+        if ($verifiedtotal <= $prevpercent) {
+            return 0;
+        }
+
+        return min(self::MAX_SINGLE_PERCENT_JUMP, $verifiedtotal - $prevpercent);
     }
 
     /**

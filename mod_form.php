@@ -37,7 +37,7 @@ class mod_videotrack_mod_form extends moodleform_mod {
      * Define the form.
      */
     public function definition() {
-        global $CFG, $PAGE;
+        global $COURSE, $PAGE;
         $mform = $this->_form;
 
         $mform->addElement('header', 'general', get_string('general', 'form'));
@@ -60,30 +60,17 @@ class mod_videotrack_mod_form extends moodleform_mod {
             'video',
             get_string('videofile', 'mod_videotrack'),
             null,
-            ['subdirs' => 0, 'maxbytes' => $CFG->maxbytes, 'maxfiles' => 1, 'accepted_types' => ['video']]
+            ['subdirs' => 0, 'maxbytes' => $COURSE->maxbytes, 'maxfiles' => 1, 'accepted_types' => ['video']]
         );
         $mform->addHelpButton('video', 'videofile', 'mod_videotrack');
 
-        // Ensure .srt is registered in Moodle's filetype list so filemanager displays and accepts both .vtt and .srt.
-        if (class_exists('core_filetypes')) {
-            $types = core_filetypes::get_types();
-            if (!isset($types['srt'])) {
-                try {
-                    core_filetypes::add_type('srt', 'text/plain', 'text', ['document'], '', 'SubRip Subtitle');
-                } catch (Throwable $e) {
-                    // Ignore if already exists or cannot be written.
-                    unset($e);
-                }
-            }
-        }
-
-        // Captions (.vtt and .srt) file uploader.
+        // Captions (.vtt and .srt) file uploader; extension allowlist is enforced in validation().
         $mform->addElement(
             'filemanager',
             'captions',
             get_string('captionsfile', 'mod_videotrack'),
             null,
-            ['subdirs' => 0, 'maxbytes' => $CFG->maxbytes, 'maxfiles' => 1, 'accepted_types' => ['.vtt', '.srt']]
+            ['subdirs' => 0, 'maxbytes' => $COURSE->maxbytes, 'maxfiles' => 1, 'accepted_types' => '*']
         );
         $mform->addHelpButton('captions', 'captionsfile', 'mod_videotrack');
 
@@ -93,7 +80,7 @@ class mod_videotrack_mod_form extends moodleform_mod {
             'transcription',
             get_string('transcriptionfile', 'mod_videotrack'),
             null,
-            ['subdirs' => 0, 'maxbytes' => $CFG->maxbytes, 'maxfiles' => 1, 'accepted_types' => ['.txt']]
+            ['subdirs' => 0, 'maxbytes' => $COURSE->maxbytes, 'maxfiles' => 1, 'accepted_types' => ['.txt']]
         );
         $mform->addHelpButton('transcription', 'transcriptionfile', 'mod_videotrack');
 
@@ -362,6 +349,9 @@ class mod_videotrack_mod_form extends moodleform_mod {
 
         $data->accentcolor = isset($data->accentcolor) ? videotrack_sanitize_accentcolor($data->accentcolor) : '';
         $data->displaymode = isset($data->displaymode) ? (int)$data->displaymode : 0;
+        if ($data->displaymode > 0) {
+            $data->showdescription = 1;
+        }
 
         return $data;
     }

@@ -216,7 +216,7 @@ class provider implements
         foreach ($reactionsbycm as $cmid => $items) {
             $context = \context_module::instance($cmid);
             writer::with_context($context)->export_data(
-                ['reactions'],
+                [get_string('privacy:reactions', 'mod_videotrack')],
                 (object) ['reactions' => $items]
             );
         }

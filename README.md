@@ -15,12 +15,12 @@
 * **Playback Control (No Forwarding):** Prevents students from skipping ahead past their furthest watched timestamp when a required completion percentage is active.
 * **Smart Streaming-Style Resume:** Remembers each student's exact playback position (`highesttime` and `highestpercent`) and displays a *"Resume from MM:SS"* overlay across sessions.
 * **Unified Subtitles & Captions (`CC`):** Built-in support for uploading **WebVTT (`.vtt`)** and **SubRip (`.srt`)** subtitle files, rendered uniformly across Chrome, Safari, Firefox, Edge, and mobile browsers.
-* **Accessible Video Transcription (`.txt` / `<details>`):** Teachers can upload a plain-text (`.txt`) transcription file rendered below the player inside a native, keyboard- and screen-reader-friendly HTML `<details>` accordion across all display modes.
+* **Accessible Video Transcription (`.txt` / `<details>`):** Teachers can upload a plain-text (`.txt`) transcription file rendered below the player inside a native, keyboard- and screen-reader-friendly HTML `<details>` accordion across all video sources (including YouTube and Google Drive) and display modes, with automatic encoding/line-ending normalization and Moodle backup/restore support.
 * **Interactive Emoji Reactions:** Students can react in real time using a floating emoji bar, placing visual reaction markers along the video timeline.
-* **Custom Accent Colour:** Teachers can customize the hex accent colour (default `#0ea5e9`) to match their institution or course branding across the progress bar, seek bar, buttons, and report badges.
+* **Custom Accent Colour (Native Colour Picker):** Teachers can choose the accent colour visually using the browser's native HTML5 colour picker (`<input type="color">`, defaulting to `#0ea5e9` while preserving existing saved hex colours) to match course or institutional branding across the progress bar, seek bar, buttons, transcription accents, and report badges.
 * **Server-Side Security & GDPR Privacy Compliance:**
-  * Per-increment and cumulative wall-clock plausibility checks in `mod_videotrack_save_progress`, deriving progress directly from validated playback time when duration (`manualtime`) is configured. *(Note: when video duration is unknown on the server, such as external YouTube links without `manualtime`, automatic progress verification is best-effort/advisory.)*
-  * Strict HTTPS host allowlist validation for HeyGen (`app.heygen.com`, redirects disabled on instance save/update) and Google Drive (`drive.google.com`).
+  * Per-increment and cumulative wall-clock plausibility checks in `mod_videotrack_save_progress`, deriving every progress increment on the server from validated playback position and elapsed wall-clock time both with and without configured `manualtime`.
+  * Strict HTTPS host allowlist and TLS peer verification for HeyGen (`app.heygen.com` and `resource2.heygen.ai`, redirects disabled on instance save/update) and Google Drive (`drive.google.com`).
   * Full Moodle Privacy API coverage (`core_privacy`) for both `videotrack_progress` and `videotrack_reactions`.
 
 ---
@@ -32,12 +32,12 @@
 2. Click **Add an activity or resource** and select **VideoTrack**.
 3. Enter an **Activity name** and either paste a **Video URL (External)** or upload a **Video File (Local)**.
 4. *(Optional)* Upload a `.vtt` or `.srt` subtitle file under **Captions (VTT or SRT file)**.
-5. *(Optional)* Upload a `.txt` transcription file under **Transcription (TXT file)** to display a collapsible `<details>` transcription area below the player.
+5. *(Optional)* Upload a `.txt` transcription file under **Transcription (TXT file)** to display a collapsible **Transcription** area (`<details>`) below the progress bar (closed by default, keyboard/screen-reader accessible, and synced with popup/inline iframe sizing).
 
 ### 2. Configuring Display and Playback Options
 Under the **Display and playback** section:
 1. **Course page display:** Choose between *Standard activity page*, *Card on course page (opens player in popup)*, or *Player embedded directly on course page*.
-2. **Accent colour:** Select a colour using the native browser colour picker (defaults to `#0ea5e9`).
+2. **Accent colour:** Click the native browser colour picker (`<input type="color">`) to visually pick a colour (defaults to sky-blue `#0ea5e9`, no manual hex typing required).
 3. **Focus mode:** Enable this checkbox if you want the video to automatically pause when the student leaves the active tab or window.
 
 ### 3. Setting Up Activity Completion Conditions
@@ -59,3 +59,4 @@ VideoTrack includes automated security and privacy regression tests in `tests/se
 
 ```bash
 vendor/bin/phpunit --testdox mod/videotrack/tests/security_and_privacy_test.php
+```

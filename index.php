@@ -30,9 +30,8 @@ $course = $DB->get_record('course', ['id' => $id], '*', MUST_EXIST);
 require_course_login($course);
 
 // If the Moodle 5.0+ course activities overview is available, redirect to it.
-$overviewclass = 'core_courseformat' . chr(92) . 'activityoverviewbase';
-if (class_exists($overviewclass)) {
-    $overviewclass::redirect_to_overview_page($course->id, 'videotrack');
+if (class_exists(\core_courseformat\activityoverviewbase::class)) {
+    \core_courseformat\activityoverviewbase::redirect_to_overview_page($course->id, 'videotrack');
 }
 
 $PAGE->set_url('/mod/videotrack/index.php', ['id' => $course->id]);
