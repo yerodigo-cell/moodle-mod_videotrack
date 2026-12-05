@@ -241,82 +241,160 @@
     white-space: nowrap;
 }
 
-/* Manual Resume Callout Banner (Google Drive) */
+/* Apple-Style Frosted Glass Manual Resume Overlay (Google Drive) */
 .vt-resume-hint-wrap {
-    padding: 12px 16px 14px 16px;
-    background-color: #fff;
+    position: absolute;
+    top: 16px;
+    left: 20px;
+    right: 20px;
+    z-index: 25;
+    display: flex;
+    justify-content: center;
+    pointer-events: none;
 }
 
 .vt-resume-hint-card {
+    position: relative;
+    z-index: 1;
+    width: 100%;
+    max-width: 940px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 14px;
-    padding: 12px 14px;
-    border-radius: 12px;
-    background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-    border: 1px solid rgba(255, 255, 255, 0.09);
-    box-shadow: 0 10px 24px -6px rgba(15, 23, 42, 0.26), 0 2px 6px -1px rgba(15, 23, 42, 0.12);
-    animation: vt-hint-enter 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+    gap: 16px;
+    padding: 16px 18px 16px 20px;
+    border-radius: 18px;
+    background:
+        radial-gradient(120% 140% at 8% 50%, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0) 55%),
+        linear-gradient(135deg, rgba(36, 41, 58, 0.78) 0%, rgba(22, 27, 42, 0.84) 55%, rgba(34, 39, 56, 0.76) 100%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.36),
+        inset 0 -1px 0 rgba(255, 255, 255, 0.1),
+        0 18px 40px -8px rgba(8, 12, 24, 0.5),
+        0 4px 14px rgba(8, 12, 24, 0.28);
+    pointer-events: auto;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    animation: vt-hint-enter 0.38s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .vt-resume-hint-body {
     display: flex;
     align-items: center;
-    gap: 13px;
+    gap: 16px;
     min-width: 0;
+    flex: 1;
 }
 
 .vt-resume-hint-icon {
-    width: 38px;
-    height: 38px;
-    border-radius: 10px;
+    position: relative;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
     background-color: var(--vt-accent, #0ea5e9);
     color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.32);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
-    box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.08), 0 4px 10px rgba(0, 0, 0, 0.28);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.26);
+}
+
+.vt-resume-hint-icon::before,
+.vt-resume-hint-pill::before {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: inherit;
+    background-color: var(--vt-accent, #0ea5e9);
+    filter: blur(10px);
+    opacity: 0.42;
+    z-index: -1;
+    pointer-events: none;
 }
 
 .vt-resume-hint-icon svg {
     display: block;
+    filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.22));
 }
 
-.vt-resume-hint-text {
-    color: #f1f5f9;
-    font-size: 0.925rem;
-    font-weight: 500;
-    line-height: 1.5;
+.vt-resume-hint-divider {
+    width: 1px;
+    align-self: stretch;
+    min-height: 44px;
+    background:
+        linear-gradient(
+            180deg,
+            rgba(255, 255, 255, 0.04) 0%,
+            rgba(255, 255, 255, 0.22) 50%,
+            rgba(255, 255, 255, 0.04) 100%
+        );
+    flex-shrink: 0;
+}
+
+.vt-resume-hint-content {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    flex: 1;
+}
+
+.vt-resume-hint-header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 11px;
+}
+
+.vt-resume-hint-title {
+    color: #fff;
+    font-size: 1.16rem;
+    font-weight: 700;
+    letter-spacing: -0.015em;
+    line-height: 1.2;
+}
+
+.vt-resume-hint-pill {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 13px;
+    border-radius: 999px;
+    background-color: var(--vt-accent, #0ea5e9);
+    color: var(--vt-accent-contrast, #fff);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    font-size: 0.88rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.015em;
+    line-height: 1.35;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+}
+
+.vt-resume-hint-desc {
+    margin: 0;
+    color: rgba(241, 245, 249, 0.9);
+    font-size: 0.92rem;
+    font-weight: 400;
+    line-height: 1.42;
     letter-spacing: -0.005em;
 }
 
-.vt-resume-hint-text strong {
-    display: inline-block;
-    padding: 1px 9px;
-    margin: 0 3px;
-    border-radius: 999px;
-    background-color: var(--vt-accent, #0ea5e9);
-    color: #fff;
-    border: 1px solid rgba(255, 255, 255, 0.24);
-    font-size: 0.86rem;
-    font-weight: 700;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0.02em;
-    line-height: 1.45;
-    text-shadow: 0 1px 1px rgba(15, 23, 42, 0.22);
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
-}
-
 .vt-resume-hint-close {
-    width: 32px;
-    height: 32px;
+    width: 34px;
+    height: 34px;
     padding: 0;
-    border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background-color: rgba(255, 255, 255, 0.07);
-    color: #cbd5e1;
+    align-self: flex-start;
+    border-radius: 9px;
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    background-color: rgba(255, 255, 255, 0.12);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    color: rgba(255, 255, 255, 0.9);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -330,10 +408,10 @@
 }
 
 .vt-resume-hint-close:hover {
-    background-color: rgba(255, 255, 255, 0.16);
-    border-color: rgba(255, 255, 255, 0.22);
+    background-color: rgba(255, 255, 255, 0.22);
+    border-color: rgba(255, 255, 255, 0.34);
     color: #fff;
-    transform: scale(1.04);
+    transform: scale(1.05);
 }
 
 .vt-resume-hint-close:focus-visible {
@@ -344,12 +422,12 @@
 @keyframes vt-hint-enter {
     0% {
         opacity: 0;
-        transform: translateY(-6px);
+        transform: translateY(-8px) scale(0.985);
     }
 
     100% {
         opacity: 1;
-        transform: translateY(0);
+        transform: translateY(0) scale(1);
     }
 }
 
@@ -359,23 +437,59 @@
     }
 }
 
-@media (max-width: 576px) {
+@media (max-width: 640px) {
     .vt-resume-hint-wrap {
-        padding: 10px 12px 12px 12px;
+        top: 8px;
+        left: 8px;
+        right: 8px;
     }
 
     .vt-resume-hint-card {
         padding: 10px 12px;
+        border-radius: 14px;
+        gap: 10px;
+    }
+
+    .vt-resume-hint-body {
         gap: 10px;
     }
 
     .vt-resume-hint-icon {
-        width: 34px;
-        height: 34px;
+        width: 36px;
+        height: 36px;
     }
 
-    .vt-resume-hint-text {
-        font-size: 0.86rem;
+    .vt-resume-hint-icon svg {
+        width: 18px;
+        height: 18px;
+    }
+
+    .vt-resume-hint-divider {
+        display: none;
+    }
+
+    .vt-resume-hint-header {
+        gap: 7px;
+    }
+
+    .vt-resume-hint-title {
+        font-size: 0.94rem;
+    }
+
+    .vt-resume-hint-pill {
+        padding: 2px 9px;
+        font-size: 0.78rem;
+    }
+
+    .vt-resume-hint-desc {
+        font-size: 0.78rem;
+        line-height: 1.32;
+    }
+
+    .vt-resume-hint-close {
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
     }
 }
 

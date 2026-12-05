@@ -34,6 +34,7 @@
         "transcriptiontext": "",
         "transcriptiontitle": "Transcription",
         "accentcolor": "#0ea5e9",
+        "accentcontrast": "#ffffff",
         "hascustomaccent": false,
         "isembed": false,
         "inpopup": false,
@@ -50,6 +51,8 @@
         "focusmodepaused": "Paused - Focus Mode",
         "showresumebutton": false,
         "resumebtntext": "Resume",
+        "resumetime": "01:59",
+        "manualresumetitle": "Progress Saved",
         "manualresumehint": "",
         "showprogressbar": true,
         "gdrivenotrack": "",
@@ -62,7 +65,7 @@
     }
 }}
 
-<div class="videotrack-container videotrack-card {{#hascustomaccent}}vt-has-custom-accent{{/hascustomaccent}} {{#isembed}}vt-is-embed{{/isembed}} {{#inpopup}}vt-in-popup{{/inpopup}}" {{#accentcolor}}style="--vt-accent: {{accentcolor}};"{{/accentcolor}}>
+<div class="videotrack-container videotrack-card {{#hascustomaccent}}vt-has-custom-accent{{/hascustomaccent}} {{#isembed}}vt-is-embed{{/isembed}} {{#inpopup}}vt-in-popup{{/inpopup}}" {{#accentcolor}}style="--vt-accent: {{accentcolor}};{{#accentcontrast}} --vt-accent-contrast: {{accentcontrast}};{{/accentcontrast}}"{{/accentcolor}}>
     <!-- Top Navigation Bar (Back to Course / Embedded Title, Teacher Icon Buttons & Focus Mode Indicator) -->
     {{#courseurl}}
     <div class="vt-card-header">
@@ -197,32 +200,6 @@
     {{/inpopup}}
     {{/courseurl}}
 
-    {{#isgdrive}}
-    {{#showresumebutton}}
-    <!-- Manual Resume Hint -->
-    <div id="vt-resume-hint-alert" class="vt-resume-hint-wrap" role="status" aria-live="polite">
-        <div class="vt-resume-hint-card">
-            <div class="vt-resume-hint-body">
-                <div class="vt-resume-hint-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
-                        <polyline points="3 3 3 8 8 8"></polyline>
-                        <polyline points="12 7 12 12 15.5 14"></polyline>
-                    </svg>
-                </div>
-                <span class="vt-resume-hint-text">{{{ manualresumehint }}}</span>
-            </div>
-            <button type="button" id="vt-close-resume-hint" class="vt-resume-hint-close" title="{{#str}}close, mod_videotrack{{/str}}" aria-label="{{#str}}close, mod_videotrack{{/str}}">
-                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <line x1="18" y1="6" x2="6" y2="18"></line>
-                    <line x1="6" y1="6" x2="18" y2="18"></line>
-                </svg>
-            </button>
-        </div>
-    </div>
-    {{/showresumebutton}}
-    {{/isgdrive}}
-
     <!-- Main Video Wrapper (Edge-to-Edge inside card) -->
     <div class="vt-player-wrapper">
         {{^isgdrive}}
@@ -245,6 +222,36 @@
 
         {{^isyoutube}}
             {{#isgdrive}}
+                {{#showresumebutton}}
+                <!-- Apple-Style Frosted Glass Manual Resume Overlay -->
+                <div id="vt-resume-hint-alert" class="vt-resume-hint-wrap" role="status" aria-live="polite">
+                    <div class="vt-resume-hint-card">
+                        <div class="vt-resume-hint-body">
+                            <div class="vt-resume-hint-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">
+                                    <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                                    <polyline points="3 3 3 8 8 8"></polyline>
+                                    <polyline points="12 7 12 12 15.5 14"></polyline>
+                                </svg>
+                            </div>
+                            <span class="vt-resume-hint-divider" aria-hidden="true"></span>
+                            <div class="vt-resume-hint-content">
+                                <div class="vt-resume-hint-header">
+                                    <span class="vt-resume-hint-title">{{ manualresumetitle }}</span>
+                                    <span class="vt-resume-hint-pill">{{ resumetime }}</span>
+                                </div>
+                                <p class="vt-resume-hint-desc">{{ manualresumehint }}</p>
+                            </div>
+                        </div>
+                        <button type="button" id="vt-close-resume-hint" class="vt-resume-hint-close" title="{{#str}}close, mod_videotrack{{/str}}" aria-label="{{#str}}close, mod_videotrack{{/str}}">
+                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <line x1="18" y1="6" x2="6" y2="18"></line>
+                                <line x1="6" y1="6" x2="18" y2="18"></line>
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+                {{/showresumebutton}}
                 <!-- Google Drive Iframe (No Tracking) -->
                 <div class="vt-video-container" style="position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden; max-width: 100%; border-radius: 0;">
                     <iframe src="{{videourl}}" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0;" allowfullscreen="true" webkitallowfullscreen="true" mozallowfullscreen="true"></iframe>
@@ -543,7 +550,7 @@ require(['jquery'], function($) {
 
     $('#vt-close-resume-hint').on('click', function(e) {
         e.preventDefault();
-        $('#vt-resume-hint-alert').slideUp(180, syncParentIframeHeight);
+        $('#vt-resume-hint-alert').fadeOut(180);
     });
 
     if (inPopup) {

@@ -135,6 +135,10 @@ $iscompleted = $progress ? (bool)$progress->iscompleted : false;
 $rawaccent = videotrack_sanitize_accentcolor($videotrack->accentcolor ?? '');
 $hascustomaccent = ($rawaccent !== '' && $rawaccent !== '#0ea5e9');
 $accentcolor = $hascustomaccent ? $rawaccent : '#0ea5e9';
+$accentyiq = ((hexdec(substr($accentcolor, 1, 2)) * 299)
+    + (hexdec(substr($accentcolor, 3, 2)) * 587)
+    + (hexdec(substr($accentcolor, 5, 2)) * 114)) / 1000;
+$accentcontrast = ($accentyiq >= 165) ? '#0f172a' : '#ffffff';
 
 $isfree = ((int)$videotrack->targetpercent <= 0);
 
@@ -178,6 +182,7 @@ $templatecontext = [
     'focusmodebadge' => get_string('focusmode_badge', 'mod_videotrack'),
     'focusmodepaused' => get_string('focusmode_paused', 'mod_videotrack'),
     'accentcolor' => $accentcolor,
+    'accentcontrast' => $accentcontrast,
     'hascustomaccent' => $hascustomaccent,
     'showprogressbar' => (!$isgdrive || $ismanualtrack),
     'ytid' => $ytid,
@@ -194,7 +199,9 @@ $templatecontext = [
         : get_string('progresshint', 'mod_videotrack', $videotrack->targetpercent),
     'successmsg' => get_string('successmsg', 'mod_videotrack'),
     'resumebtntext' => get_string('resumebutton', 'mod_videotrack', $formattedtime),
-    'manualresumehint' => get_string('manualresumehint', 'mod_videotrack', $formattedtime),
+    'resumetime' => $formattedtime,
+    'manualresumetitle' => get_string('manualresumetitle', 'mod_videotrack'),
+    'manualresumehint' => get_string('manualresumehint', 'mod_videotrack'),
     'gdrivenotrack' => get_string('gdrivenotrack', 'mod_videotrack'),
 ];
 
