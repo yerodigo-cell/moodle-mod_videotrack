@@ -197,6 +197,32 @@
     {{/inpopup}}
     {{/courseurl}}
 
+    {{#isgdrive}}
+    {{#showresumebutton}}
+    <!-- Manual Resume Hint -->
+    <div id="vt-resume-hint-alert" class="vt-resume-hint-wrap" role="status" aria-live="polite">
+        <div class="vt-resume-hint-card">
+            <div class="vt-resume-hint-body">
+                <div class="vt-resume-hint-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                        <polyline points="3 3 3 8 8 8"></polyline>
+                        <polyline points="12 7 12 12 15.5 14"></polyline>
+                    </svg>
+                </div>
+                <span class="vt-resume-hint-text">{{{ manualresumehint }}}</span>
+            </div>
+            <button type="button" id="vt-close-resume-hint" class="vt-resume-hint-close" title="{{#str}}close, mod_videotrack{{/str}}" aria-label="{{#str}}close, mod_videotrack{{/str}}">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+            </button>
+        </div>
+    </div>
+    {{/showresumebutton}}
+    {{/isgdrive}}
+
     <!-- Main Video Wrapper (Edge-to-Edge inside card) -->
     <div class="vt-player-wrapper">
         {{^isgdrive}}
@@ -219,20 +245,6 @@
 
         {{^isyoutube}}
             {{#isgdrive}}
-                {{#showresumebutton}}
-                <!-- Manual Resume Hint -->
-                <div id="vt-resume-hint-alert" style="display: flex; align-items: center; justify-content: space-between; background-color: #f8fafc; padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #475569; font-size: 0.9rem;">
-                    <div style="display: flex; align-items: center; gap: 12px;">
-                        <div style="background: #e2e8f0; width: 32px; height: 32px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
-                            <i class="fa fa-history" style="color: #475569; font-size: 1rem;"></i>
-                        </div>
-                        <span>{{{ manualresumehint }}}</span>
-                    </div>
-                    <button type="button" id="vt-close-resume-hint" style="background: transparent; border: none; color: #94a3b8; cursor: pointer; padding: 8px; border-radius: 4px; transition: color 0.2s;" title="{{#str}}close, mod_videotrack{{/str}}" aria-label="{{#str}}close, mod_videotrack{{/str}}">
-                        <i class="fa fa-times" style="font-size: 1.1rem;" aria-hidden="true"></i>
-                    </button>
-                </div>
-                {{/showresumebutton}}
                 <!-- Google Drive Iframe (No Tracking) -->
                 <div class="vt-video-container" style="position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden; max-width: 100%; border-radius: 0;">
                     <iframe src="{{videourl}}" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0;" allowfullscreen="true" webkitallowfullscreen="true" mozallowfullscreen="true"></iframe>
@@ -531,7 +543,7 @@ require(['jquery'], function($) {
 
     $('#vt-close-resume-hint').on('click', function(e) {
         e.preventDefault();
-        $('#vt-resume-hint-alert').hide();
+        $('#vt-resume-hint-alert').slideUp(180, syncParentIframeHeight);
     });
 
     if (inPopup) {

@@ -241,6 +241,144 @@
     white-space: nowrap;
 }
 
+/* Manual Resume Callout Banner (Google Drive) */
+.vt-resume-hint-wrap {
+    padding: 12px 16px 14px 16px;
+    background-color: #fff;
+}
+
+.vt-resume-hint-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    box-shadow: 0 10px 24px -6px rgba(15, 23, 42, 0.26), 0 2px 6px -1px rgba(15, 23, 42, 0.12);
+    animation: vt-hint-enter 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vt-resume-hint-body {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+    min-width: 0;
+}
+
+.vt-resume-hint-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background-color: var(--vt-accent, #0ea5e9);
+    color: #fff;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.08), 0 4px 10px rgba(0, 0, 0, 0.28);
+}
+
+.vt-resume-hint-icon svg {
+    display: block;
+}
+
+.vt-resume-hint-text {
+    color: #f1f5f9;
+    font-size: 0.925rem;
+    font-weight: 500;
+    line-height: 1.5;
+    letter-spacing: -0.005em;
+}
+
+.vt-resume-hint-text strong {
+    display: inline-block;
+    padding: 1px 9px;
+    margin: 0 3px;
+    border-radius: 999px;
+    background-color: var(--vt-accent, #0ea5e9);
+    color: #fff;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    font-size: 0.86rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.02em;
+    line-height: 1.45;
+    text-shadow: 0 1px 1px rgba(15, 23, 42, 0.22);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+}
+
+.vt-resume-hint-close {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background-color: rgba(255, 255, 255, 0.07);
+    color: #cbd5e1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+
+.vt-resume-hint-close svg {
+    display: block;
+}
+
+.vt-resume-hint-close:hover {
+    background-color: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.22);
+    color: #fff;
+    transform: scale(1.04);
+}
+
+.vt-resume-hint-close:focus-visible {
+    outline: 2px solid var(--vt-accent, #0ea5e9);
+    outline-offset: 2px;
+}
+
+@keyframes vt-hint-enter {
+    0% {
+        opacity: 0;
+        transform: translateY(-6px);
+    }
+
+    100% {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .vt-resume-hint-card {
+        animation: none;
+    }
+}
+
+@media (max-width: 576px) {
+    .vt-resume-hint-wrap {
+        padding: 10px 12px 12px 12px;
+    }
+
+    .vt-resume-hint-card {
+        padding: 10px 12px;
+        gap: 10px;
+    }
+
+    .vt-resume-hint-icon {
+        width: 34px;
+        height: 34px;
+    }
+
+    .vt-resume-hint-text {
+        font-size: 0.86rem;
+    }
+}
+
 /* Edge-to-Edge Video Wrapper inside the Card */
 .vt-player-wrapper {
     position: relative;
