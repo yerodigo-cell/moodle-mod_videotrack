@@ -308,15 +308,52 @@ define(['jquery', 'core/str'], function($, str) {
             ccBtn.on('click', toggleCaptions);
             fullscreenBtn.on('click', toggleFullscreen);
 
+            var getCurrentPlayerPercent = function() {
+                var dur = getPlayerDuration();
+                if (!(dur > 0)) {
+                    return 0;
+                }
+                if (isYouTube && window.ytPlayer && typeof window.ytPlayer.getCurrentTime === 'function') {
+                    return ((Number(window.ytPlayer.getCurrentTime()) || 0) / dur) * 100;
+                }
+                if (video) {
+                    return ((Number(video.currentTime) || 0) / dur) * 100;
+                }
+                return 0;
+            };
+
+            var seekIdleTimer = null;
+            var releaseSeekingState = function(applySeekIfMoved) {
+                if (!isSeeking) {
+                    return;
+                }
+                clearTimeout(seekIdleTimer);
+                isSeeking = false;
+                if (applySeekIfMoved) {
+                    var targetPct = clampSeekPercent(seekSlider.val());
+                    if (Math.abs(targetPct - getCurrentPlayerPercent()) > 0.6) {
+                        onSeek();
+                    }
+                }
+            };
+
             seekSlider.on('input', function() {
                 isSeeking = true;
+                clearTimeout(seekIdleTimer);
                 var clampedPct = clampSeekPercent($(this).val());
                 $(this).val(clampedPct);
                 seekSlider.css('--vt-progress', clampedPct + '%');
+                seekIdleTimer = setTimeout(function() {
+                    isSeeking = false;
+                }, 1200);
             });
             seekSlider.on('change', function() {
-                onSeek();
+                clearTimeout(seekIdleTimer);
                 isSeeking = false;
+                onSeek();
+            });
+            $(window).on('mouseup touchend pointerup pointercancel blur', function() {
+                releaseSeekingState(true);
             });
 
             // HTML5 Video Events

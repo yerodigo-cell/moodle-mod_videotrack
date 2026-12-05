@@ -534,6 +534,26 @@ require(['jquery'], function($) {
         $('#vt-resume-hint-alert').hide();
     });
 
+    if (inPopup) {
+        $(document).on('keydown', function(ev) {
+            if (ev.key === 'Escape' || ev.keyCode === 27) {
+                var inFs = document.fullscreenElement || document.webkitFullscreenElement ||
+                    document.msFullscreenElement ||
+                    document.querySelector('.vt-player-wrapper.vt-is-fullscreen');
+                if (inFs) {
+                    return;
+                }
+                ev.preventDefault();
+                if (window.parent && window.parent !== window) {
+                    window.parent.postMessage({
+                        type: 'vt-close-popup',
+                        cmid: "{{cmid}}"
+                    }, window.location.origin);
+                }
+            }
+        });
+    }
+
     var isYouTube = {{#isyoutube}}true{{/isyoutube}}{{^isyoutube}}false{{/isyoutube}};
     if (!isYouTube) {
         var video = document.getElementById('videotrack-player');

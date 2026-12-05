@@ -270,31 +270,54 @@ define(['core/str'], function(str) {
         });
 
         /**
-         * Flushes progress from an open popup modal iframe and resets its source.
+         * Flushes progress from an open popup modal iframe and resets its source once saved.
          *
          * @param {HTMLElement} modal Backdrop element.
          */
         var closeSingleModal = function(modal) {
+            var closeToken = String((parseInt(modal.dataset.vtCloseToken, 10) || 0) + 1);
+            modal.dataset.vtCloseToken = closeToken;
+            modal.style.display = 'none';
+
             var ifr = modal.querySelector('iframe');
-            if (ifr) {
+            if (!ifr) {
+                return;
+            }
+
+            var cmid = modal.id ? parseInt(modal.id.replace('vt-popup-modal-', ''), 10) : 0;
+            var unloaded = false;
+            var finalizeUnload = function() {
+                if (unloaded) {
+                    return;
+                }
+                unloaded = true;
+                if (modal.dataset.vtCloseToken !== closeToken || modal.style.display !== 'none') {
+                    return;
+                }
                 try {
-                    if (ifr.contentWindow && typeof ifr.contentWindow.videotrackFlushProgress === 'function') {
-                        ifr.contentWindow.videotrackFlushProgress();
-                    }
-                    var doc = ifr.contentWindow ? ifr.contentWindow.document : null;
-                    var pctEl = doc ? doc.getElementById('vt-progress-text') : null;
-                    var cmid = modal.id ? parseInt(modal.id.replace('vt-popup-modal-', ''), 10) : 0;
-                    if (pctEl && cmid) {
-                        updateCardProgressUI(cmid, parseInt(pctEl.textContent, 10));
+                    if (cmid && ifr.contentWindow && typeof ifr.contentWindow.videotrackLastSavedPercent === 'number') {
+                        updateCardProgressUI(cmid, ifr.contentWindow.videotrackLastSavedPercent);
                     }
                 } catch (err) {
                     // Ignore cross-origin frame access errors.
                 }
-                setTimeout(function() {
-                    ifr.src = 'about:blank';
-                }, 120);
+                ifr.src = 'about:blank';
+            };
+
+            try {
+                if (ifr.contentWindow && typeof ifr.contentWindow.videotrackFlushProgress === 'function') {
+                    var flushPromise = ifr.contentWindow.videotrackFlushProgress(true);
+                    if (flushPromise && typeof flushPromise.always === 'function') {
+                        flushPromise.always(finalizeUnload);
+                        setTimeout(finalizeUnload, 2200);
+                        return;
+                    }
+                }
+            } catch (err) {
+                // Ignore cross-origin frame access errors.
             }
-            modal.style.display = 'none';
+
+            setTimeout(finalizeUnload, 250);
         };
 
         window.videotrackClosePopup = function() {
@@ -355,6 +378,7 @@ define(['core/str'], function(str) {
                 t.textContent = finalTitle;
             }
             var f = m.querySelector('iframe') || document.getElementById('vt-popup-iframe-' + idNum);
+            m.dataset.vtCloseToken = String((parseInt(m.dataset.vtCloseToken, 10) || 0) + 1);
             if (f) {
                 f.src = finalUrl;
             }
@@ -376,6 +400,8 @@ define(['core/str'], function(str) {
                 }
             } else if (e.data.type === 'vt-progress') {
                 updateCardProgressUI(parseInt(e.data.cmid, 10), Number(e.data.percent));
+            } else if (e.data.type === 'vt-close-popup') {
+                window.videotrackClosePopup();
             }
         }, false);
 

@@ -448,14 +448,14 @@ final class security_and_privacy_test extends provider_testcase {
         $this->assertEquals(0, (int)$updatedb->iscompleted);
         $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cmb, false, $student->id)->completionstate);
 
-        // 3. Adaptive sequence within tolerance at currenttime < 5s derives server percent (<= 6%) instead of client percent.
+        // 3. Adaptive sequence within tolerance at currenttime < 5s derives server percent (<= 26%) instead of client percent.
         [$vtc, $cmc] = $this->create_videotrack_in_course($course, [
             'targetpercent' => 80,
             'manualtime' => 0,
         ]);
         $this->assertTrue(save_progress::execute($cmc->id, 0, 0)['success']);
 
-        foreach ([[4, 1], [6, 2], [8, 3], [9, 4]] as [$pct, $sec]) {
+        foreach ([[9, 1], [16, 2], [23, 3], [29, 4]] as [$pct, $sec]) {
             $progc = $DB->get_record('videotrack_progress', [
                 'videotrackid' => $vtc->id,
                 'userid' => $student->id,
@@ -472,9 +472,43 @@ final class security_and_privacy_test extends provider_testcase {
             'videotrackid' => $vtc->id,
             'userid' => $student->id,
         ], '*', MUST_EXIST);
-        $this->assertLessThanOrEqual(6, (int)$updatedc->highestpercent);
+        $this->assertEquals(26, (int)$updatedc->highestpercent);
         $this->assertEquals(0, (int)$updatedc->iscompleted);
         $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cmc, false, $student->id)->completionstate);
+
+        // 4. Legitimate 53-second external video (e.g. HeyGen) resumed from 30% saves 35%, 38%, 42%, 57%, and completes at 80%.
+        [$vtd, $cmd] = $this->create_videotrack_in_course($course, [
+            'videourl' => 'https://resource2.heygen.ai/transcoded/avatar53s.mp4',
+            'targetpercent' => 80,
+            'manualtime' => 0,
+        ]);
+        $now = time();
+        $DB->insert_record('videotrack_progress', (object)[
+            'videotrackid' => $vtd->id,
+            'userid' => $student->id,
+            'highestpercent' => 30,
+            'highesttime' => 0,
+            'iscompleted' => 0,
+            'timecreated' => $now - 30,
+            'timemodified' => $now - 10,
+        ]);
+
+        foreach ([[35, 18, 3], [38, 20, 2], [42, 22, 2], [57, 30, 8], [80, 43, 13]] as [$pct, $sec, $wait]) {
+            $progd = $DB->get_record('videotrack_progress', [
+                'videotrackid' => $vtd->id,
+                'userid' => $student->id,
+            ], '*', MUST_EXIST);
+            $progd->timecreated -= $wait;
+            $progd->timemodified -= $wait;
+            $DB->update_record('videotrack_progress', $progd);
+
+            $res = save_progress::execute($cmd->id, $pct, $sec);
+            $this->assertTrue($res['success']);
+            $saved = $DB->get_record('videotrack_progress', ['id' => $progd->id], '*', MUST_EXIST);
+            $this->assertEquals($pct, (int)$saved->highestpercent);
+        }
+
+        $this->assertEquals(COMPLETION_COMPLETE, (int)$completion->get_data($cmd, false, $student->id)->completionstate);
     }
 
     /**
