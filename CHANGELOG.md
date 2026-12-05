@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented in this file.
 
-## [1.7.3] - 2026-12-04
+## [1.7.3] - 2026-12-06
 
 ### Security, Validation & Moodle Compliance Fixes
 * **Closes `GHSA-5f2h-pr35-63gr` (completes `mod_videotrack/VTRK-SEC-001` / Issue #9):** Eliminated direct client-supplied `percent` storage when `manualtime` is not configured (`0`) in `classes/external/save_progress.php` (`derive_unconfigured_increment()`, `compute_validated_playback_time()`, `resolve_minimum_unconfigured_duration()`), removed the `prevpercent >= 5 && prevtime >= 5` gate in `is_progress_plausible()`, tightened wall-clock playback rate bounds (`MAX_PLAYBACK_RATE = 1.5`), auto-resolved exact server duration from uploaded local MP4/MOV/M4V files (`videotrack_detect_local_video_duration()`), and derived every increment on the server from validated playback position and elapsed wall-clock time against a minimum server reference duration (`DEFAULT_UNCONFIGURED_DURATION = 15s` or historical playback ratio).
