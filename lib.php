@@ -905,11 +905,12 @@ function mod_videotrack_pluginfile($course, $cm, $context, $filearea, $args, $fo
 
     if ($filearea === 'captions' && strtolower(pathinfo($filename, PATHINFO_EXTENSION)) === 'srt') {
         $vttcontent = videotrack_convert_srt_to_vtt($file->get_content());
-        send_file($vttcontent, pathinfo($filename, PATHINFO_FILENAME) . '.vtt', 0, 0, true, false, 'text/vtt; charset=utf-8');
+        $vttname = pathinfo($filename, PATHINFO_FILENAME) . '.vtt';
+        send_file($vttcontent, $vttname, null, 0, true, false, 'text/vtt; charset=utf-8');
         return true;
     }
 
-    send_stored_file($file, 0, 0, $forcedownload, $options);
+    send_stored_file($file, null, 0, $forcedownload, $options);
 }
 
 /**

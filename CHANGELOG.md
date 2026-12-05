@@ -22,6 +22,7 @@ All notable changes to this project are documented in this file.
   * Fixed duplicate click dispatches on reaction buttons and the resume button in `templates/player.mustache` and `amd/src/reactions.js`.
   * Localized remaining hard-coded player control labels, HTML5 fallback message, video error notice, and Privacy API reaction subcontext across `lang/en/videotrack.php` and `lang/es/videotrack.php`.
   * Restricted `vt-progress` `postMessage` target origin to `window.location.origin` in `amd/src/tracker.js`, replaced `chr(92)` dynamic class strings with literal class references, and passed release tag inputs via `env:` in `.github/workflows/release.yml`.
+  * Enabled Moodle default private HTTP browser caching (`$lifetime = null`) for locally uploaded videos and captions in `mod_videotrack_pluginfile()` and marked AJAX web services with `readonlysession => true` in `db/services.php` to avoid session lock contention during MP4 byte-range streaming.
 
 ---
 
