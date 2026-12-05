@@ -74,6 +74,129 @@ define(['core/str'], function(str) {
     };
 
     /**
+     * Appends thumbnail media (image, video, or fallback gradient) and play badge overlay to a container.
+     *
+     * @param {HTMLElement} container Thumbnail wrapper element.
+     * @param {Object} cfg Item configuration.
+     */
+    var appendThumbPreview = function(container, cfg) {
+        var tSec = cfg.thumbsec || 2.5;
+        if (cfg.thumbtype === 'image' && cfg.thumburl) {
+            var img = document.createElement('img');
+            img.className = 'vt-subtile-thumb-media';
+            img.src = cfg.thumburl;
+            img.alt = cfg.name;
+            img.loading = 'lazy';
+            img.dataset.fb = 'vt-subtile-thumb-fallback';
+            container.appendChild(img);
+        } else if (cfg.thumbtype === 'video' && cfg.thumburl) {
+            var vid = document.createElement('video');
+            vid.className = 'vt-subtile-thumb-media';
+            vid.src = cfg.thumburl.indexOf('#') === -1 ? (cfg.thumburl + '#t=' + tSec) : cfg.thumburl;
+            vid.muted = true;
+            vid.playsInline = true;
+            vid.preload = 'metadata';
+            vid.dataset.thumbsec = String(tSec);
+            vid.setAttribute('muted', '');
+            vid.setAttribute('playsinline', '');
+            container.appendChild(vid);
+        } else {
+            container.classList.add('vt-subtile-thumb-fallback');
+        }
+        var ov = document.createElement('div');
+        ov.className = 'vt-subtile-thumb-overlay';
+        var pb = document.createElement('span');
+        pb.className = 'vt-subtile-play-badge';
+        var pbi = document.createElement('i');
+        pbi.className = 'fa fa-play';
+        pbi.setAttribute('aria-hidden', 'true');
+        pb.appendChild(pbi);
+        ov.appendChild(pb);
+        container.appendChild(ov);
+    };
+
+    /**
+     * Injects card or inline embed markup when a course format omits cm content while showdescription is off.
+     *
+     * @param {HTMLElement} li Activity list item.
+     * @param {Object} cfg Item configuration.
+     * @param {Boolean} isEditing Whether course editing mode is active.
+     */
+    var ensureStandardFallbackContent = function(li, cfg, isEditing) {
+        if (cfg.mode === 0) {
+            var stale = li.querySelector('.vt-js-fallback-content');
+            if (stale) {
+                stale.remove();
+            }
+            return;
+        }
+        if (isEditing) {
+            return;
+        }
+        var host = li.querySelector('.activity-grid, .activity-item, .mod-indent-outer') || li;
+        if (cfg.mode === 1 && !li.querySelector('.vt-course-card')) {
+            var wrap = document.createElement('div');
+            wrap.className = 'description vt-js-fallback-content';
+            var card = document.createElement('div');
+            card.className = 'vt-popup-tile-card vt-course-card';
+            card.style.setProperty('--vt-accent', cfg.accent);
+            card.dataset.cmid = String(cfg.cmid);
+            card.dataset.modal = 'vt-popup-modal-' + cfg.cmid;
+            card.dataset.iframe = 'vt-popup-iframe-' + cfg.cmid;
+            card.dataset.src = cfg.popupurl;
+            card.dataset.title = cfg.name;
+
+            var thumb = document.createElement('div');
+            thumb.className = 'vt-popup-tile-thumb vt-course-card-thumb';
+            appendThumbPreview(thumb, cfg);
+
+            var footer = document.createElement('div');
+            footer.className = 'vt-popup-tile-footer vt-course-card-footer';
+            var top = document.createElement('div');
+            top.className = 'vt-course-card-progress-top';
+            var ttl = document.createElement('span');
+            ttl.className = 'vt-course-card-video-title';
+            ttl.title = cfg.name;
+            ttl.textContent = cfg.name;
+            var pctEl = document.createElement('strong');
+            pctEl.textContent = cfg.pct + '%';
+            top.appendChild(ttl);
+            top.appendChild(pctEl);
+
+            var bar = document.createElement('div');
+            bar.className = 'vt-course-card-bar';
+            var fill = document.createElement('div');
+            fill.style.width = cfg.pct + '%';
+            fill.style.background = cfg.accent;
+            bar.appendChild(fill);
+
+            footer.appendChild(top);
+            footer.appendChild(bar);
+            card.appendChild(thumb);
+            card.appendChild(footer);
+            wrap.appendChild(card);
+            host.appendChild(wrap);
+        } else if (cfg.mode === 2 && !li.querySelector('.vt-course-inline-embed')) {
+            var embedWrap = document.createElement('div');
+            embedWrap.className = 'description vt-js-fallback-content';
+            var embedBox = document.createElement('div');
+            embedBox.className = 'vt-course-inline-embed';
+            var ifr = document.createElement('iframe');
+            ifr.id = 'vt-inline-iframe-' + cfg.cmid;
+            ifr.src = cfg.embedurl;
+            ifr.className = 'vt-course-inline-iframe';
+            ifr.dataset.card = '.videotrack-card';
+            ifr.dataset.unit = 'px';
+            ifr.setAttribute('allowfullscreen', 'true');
+            ifr.setAttribute('allow', 'autoplay; fullscreen');
+            ifr.setAttribute('scrolling', 'no');
+            embedBox.appendChild(ifr);
+            embedWrap.appendChild(embedBox);
+            host.appendChild(embedWrap);
+        }
+    };
+
+    /**
      * Synchronizes display-mode CSS classes on standard (non-subtile) course activities.
      *
      * @param {HTMLElement} li Activity list item.
@@ -125,41 +248,9 @@ define(['core/str'], function(str) {
         li.dataset.vtUpgraded = '1';
         li.classList.add('vt-enhanced-subtile');
         li.style.setProperty('--vt-accent', cfg.accent);
-        var tSec = cfg.thumbsec || 2.5;
         var tw = document.createElement('div');
         tw.className = 'vt-subtile-thumb-wrap';
-        if (cfg.thumbtype === 'image' && cfg.thumburl) {
-            var img = document.createElement('img');
-            img.className = 'vt-subtile-thumb-media';
-            img.src = cfg.thumburl;
-            img.alt = cfg.name;
-            img.loading = 'lazy';
-            img.dataset.fb = 'vt-subtile-thumb-fallback';
-            tw.appendChild(img);
-        } else if (cfg.thumbtype === 'video' && cfg.thumburl) {
-            var vid = document.createElement('video');
-            vid.className = 'vt-subtile-thumb-media';
-            vid.src = cfg.thumburl.indexOf('#') === -1 ? (cfg.thumburl + '#t=' + tSec) : cfg.thumburl;
-            vid.muted = true;
-            vid.playsInline = true;
-            vid.preload = 'metadata';
-            vid.dataset.thumbsec = String(tSec);
-            vid.setAttribute('muted', '');
-            vid.setAttribute('playsinline', '');
-            tw.appendChild(vid);
-        } else {
-            tw.classList.add('vt-subtile-thumb-fallback');
-        }
-        var ov = document.createElement('div');
-        ov.className = 'vt-subtile-thumb-overlay';
-        var pb = document.createElement('span');
-        pb.className = 'vt-subtile-play-badge';
-        var pbi = document.createElement('i');
-        pbi.className = 'fa fa-play';
-        pbi.setAttribute('aria-hidden', 'true');
-        pb.appendChild(pbi);
-        ov.appendChild(pb);
-        tw.appendChild(ov);
+        appendThumbPreview(tw, cfg);
         li.appendChild(tw);
 
         var bar = document.createElement('div');
@@ -201,6 +292,7 @@ define(['core/str'], function(str) {
             }
             if (!li.classList.contains('subtile') && !li.classList.contains('vt-tiles-fullwidth-row')) {
                 syncStandardActivityClasses(li, cfg.mode);
+                ensureStandardFallbackContent(li, cfg, isEditing);
                 return;
             }
             if (cfg.mode === 0) {

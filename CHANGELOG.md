@@ -17,7 +17,7 @@ All notable changes to this project are documented in this file.
 * **Full `userinfo` Backup & Restore Support:** Added `videotrack_progress` and `videotrack_reactions` backup/restore support when `userinfo` is enabled (`test_backup_and_restore_preserves_learner_progress_and_reactions_with_userinfo`) and removed unused block-backup methods from `backup_videotrack_activity_task`.
 * **Moodle Core Architecture, Localization & Code Quality Fixes:**
   * Removed runtime DDL helper `videotrack_ensure_schema_columns()` (schema is managed exclusively via `db/install.xml` and `db/upgrade.php`).
-  * Removed direct writes to `course_modules.showdescription` (`videotrack_sync_cm_showdescription()`), delegating `showdescription` to `mod_form::get_data()`, and HTML-escaped `onclick` attributes in `cached_cm_info` / `cm_info`.
+  * Removed direct writes and forced `showdescription = 1` overrides on `course_modules.showdescription` so teachers can keep *"Display description on course page"* unchecked in card/inline display modes (with client-side fallback rendering in `mod_videotrack/course` for course formats that omit `cm` content when `showdescription` is off), and HTML-escaped `onclick` attributes in `cached_cm_info` / `cm_info`.
   * Removed site-wide `core_filetypes::add_type('srt')` mutation and respected `$COURSE->maxbytes` across all `filemanager` elements in `mod_form.php`.
   * Fixed duplicate click dispatches on reaction buttons and the resume button in `templates/player.mustache` and `amd/src/reactions.js`.
   * Localized remaining hard-coded player control labels, HTML5 fallback message, video error notice, and Privacy API reaction subcontext across `lang/en/videotrack.php` and `lang/es/videotrack.php`.

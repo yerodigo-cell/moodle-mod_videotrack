@@ -1063,4 +1063,33 @@ final class security_and_privacy_test extends provider_testcase {
         $this->assertSame('heart', $restoredreactions[0]->reaction);
         $this->assertEquals(18, (int)$restoredreactions[0]->timeoffset);
     }
+
+    /**
+     * Card and inline display modes render course-page player markup without forcing showdescription on.
+     */
+    public function test_displaymode_respects_unchecked_showdescription(): void {
+        global $DB;
+
+        [$course, $student, , $cm] = $this->setup_activity([
+            'intro' => 'Internal description text',
+            'displaymode' => 1,
+        ]);
+        $this->setUser($student);
+        rebuild_course_cache($course->id, true);
+
+        $cminfo = get_fast_modinfo($course->id, $student->id)->get_cm($cm->id);
+        $this->assertEquals(0, (int)$cminfo->showdescription);
+        $content = $cminfo->get_formatted_content(['overflowdiv' => true, 'noclean' => true]);
+        $this->assertStringContainsString('vt-course-card', $content);
+        $this->assertStringNotContainsString('Internal description text', $content);
+
+        $DB->set_field('course_modules', 'showdescription', 1, ['id' => $cm->id]);
+        rebuild_course_cache($course->id, true);
+
+        $cminfowithdesc = get_fast_modinfo($course->id, $student->id)->get_cm($cm->id);
+        $this->assertEquals(1, (int)$cminfowithdesc->showdescription);
+        $contentwithdesc = $cminfowithdesc->get_formatted_content(['overflowdiv' => true, 'noclean' => true]);
+        $this->assertStringContainsString('Internal description text', $contentwithdesc);
+        $this->assertStringContainsString('vt-course-card', $contentwithdesc);
+    }
 }

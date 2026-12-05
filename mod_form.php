@@ -349,9 +349,6 @@ class mod_videotrack_mod_form extends moodleform_mod {
 
         $data->accentcolor = isset($data->accentcolor) ? videotrack_sanitize_accentcolor($data->accentcolor) : '';
         $data->displaymode = isset($data->displaymode) ? (int)$data->displaymode : 0;
-        if ($data->displaymode > 0) {
-            $data->showdescription = 1;
-        }
 
         return $data;
     }
