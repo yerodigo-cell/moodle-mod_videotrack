@@ -116,6 +116,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                         timeoffset: currentTime
                     }
                 }])[0].done(function(response) {
+                    displayedReactions[response.reactionid] = true;
                     // Add it to local array so it can be re-played if user seeks back
                     loadedReactions.push({
                         id: response.reactionid,
