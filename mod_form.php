@@ -39,6 +39,8 @@ class mod_videotrack_mod_form extends moodleform_mod {
     public function definition() {
         global $COURSE, $PAGE;
         $mform = $this->_form;
+        $PAGE->requires->css(new moodle_url('/mod/videotrack/styles.css'));
+        $PAGE->requires->js_call_amd('mod_videotrack/form', 'init');
 
         $mform->addElement('header', 'general', get_string('general', 'form'));
         $mform->addElement('text', 'name', get_string('name', 'moodle'), ['size' => '64']);
@@ -89,18 +91,37 @@ class mod_videotrack_mod_form extends moodleform_mod {
         $mform->addHelpButton('isgdrive', 'isgdrive', 'mod_videotrack');
         $mform->setDefault('isgdrive', 0);
 
-        $disclaimerhtml = '<div class="alert alert-warning mt-1 mb-0 py-2" style="font-size: 0.9em; max-width: 600px;">';
-        $disclaimerhtml .= '<i class="fa fa-info-circle mr-1"></i> ' . get_string('gdrivedisclaimer', 'mod_videotrack') . '</div>';
+        $disclaimerhtml = '<div class="alert alert-warning mt-1 mb-0 py-2 vt-gdrive-disclaimer">';
+        $disclaimerhtml .= '<i class="fa fa-info-circle mr-1" aria-hidden="true"></i> ' .
+            get_string('gdrivedisclaimer', 'mod_videotrack') . '</div>';
         $disclaimergroup = [$mform->createElement('static', 'gdrivedisclaimer_content', '', $disclaimerhtml)];
         $mform->addGroup($disclaimergroup, 'gdrivedisclaimer_group', ' ', '', false);
         $mform->hideIf('gdrivedisclaimer_group', 'isgdrive', 'notchecked');
 
         $timegrp = [];
-        $timegrp[] = $mform->createElement('text', 'manualtime_h', '', ['size' => 2, 'placeholder' => 'hh']);
+        $timegrp[] = $mform->createElement('text', 'manualtime_h', '', [
+            'size' => 2,
+            'placeholder' => get_string('manualtime_hours_placeholder', 'mod_videotrack'),
+            'aria-label' => get_string('manualtime_hours_label', 'mod_videotrack'),
+        ]);
         $timegrp[] = $mform->createElement('static', 'sep1', '', ' : ');
-        $timegrp[] = $mform->createElement('text', 'manualtime_m', '', ['size' => 2, 'placeholder' => 'mm']);
+        $timegrp[] = $mform->createElement('text', 'manualtime_m', '', [
+            'size' => 2,
+            'placeholder' => get_string('manualtime_minutes_placeholder', 'mod_videotrack'),
+            'aria-label' => get_string('manualtime_minutes_label', 'mod_videotrack'),
+        ]);
         $timegrp[] = $mform->createElement('static', 'sep2', '', ' : ');
-        $timegrp[] = $mform->createElement('text', 'manualtime_s', '', ['size' => 2, 'placeholder' => 'ss']);
+        $timegrp[] = $mform->createElement('text', 'manualtime_s', '', [
+            'size' => 2,
+            'placeholder' => get_string('manualtime_seconds_placeholder', 'mod_videotrack'),
+            'aria-label' => get_string('manualtime_seconds_label', 'mod_videotrack'),
+        ]);
+        $timegrp[] = $mform->createElement(
+            'static',
+            'manualtime_status',
+            '',
+            '<span id="vt-duration-status" class="vt-duration-status" role="status" aria-live="polite"></span>'
+        );
 
         $mform->addGroup($timegrp, 'manualtime_group', get_string('manualtime', 'mod_videotrack'), ' ', false);
         $mform->setType('manualtime_h', PARAM_INT);
@@ -110,7 +131,6 @@ class mod_videotrack_mod_form extends moodleform_mod {
         $mform->setDefault('manualtime_m', 0);
         $mform->setDefault('manualtime_s', 0);
         $mform->addHelpButton('manualtime_group', 'manualtime', 'mod_videotrack');
-        $mform->hideIf('manualtime_group', 'isgdrive', 'notchecked');
 
         // Display and playback section.
         $mform->addElement('header', 'display_settings', get_string('displayandplayback', 'mod_videotrack'));
@@ -125,24 +145,11 @@ class mod_videotrack_mod_form extends moodleform_mod {
         $mform->setDefault('displaymode', 0);
         $mform->addHelpButton('displaymode', 'displaymode', 'mod_videotrack');
 
-        // Accent colour (native HTML5 browser color picker synced to hidden accentcolor field).
+        // Accent colour (native HTML5 browser color picker synced to hidden accentcolor field via mod_videotrack/form).
         $mform->addElement('hidden', 'accentcolor', '#0ea5e9');
         $mform->setType('accentcolor', PARAM_RAW_TRIMMED);
         $mform->addElement('static', 'accentcolor_picker', get_string('accentcolor', 'mod_videotrack'), '');
         $mform->addHelpButton('accentcolor_picker', 'accentcolor', 'mod_videotrack');
-        $PAGE->requires->js_init_code(
-            '(function(){' .
-            'var p=document.getElementById("id_accentcolor_picker");' .
-            'if(!p)return;' .
-            'var sync=function(){' .
-            'p.title=p.value;' .
-            'var h=p.form?p.form.querySelector("input[name=accentcolor]"):document.querySelector("input[name=accentcolor]");' .
-            'if(h){h.value=p.value;}' .
-            '};' .
-            'p.addEventListener("input",sync);' .
-            'p.addEventListener("change",sync);' .
-            '})();'
-        );
 
         // Focus Mode (Auto-pause when switching tabs or windows).
         $mform->addElement(
@@ -184,13 +191,8 @@ class mod_videotrack_mod_form extends moodleform_mod {
         }
 
         $label = s(get_string('accentcolor', 'mod_videotrack'));
-        $js = 'this.title=this.value;var h=this.form?this.form.querySelector(\'input[name=accentcolor]\'):null;' .
-            'if(h){h.value=this.value;}';
-        $pickerhtml = '<input type="color" id="id_accentcolor_picker" value="' . s($hex) . '" ' .
-            'aria-label="' . $label . '" title="' . s($hex) . '" ' .
-            'style="width: 52px; height: 38px; padding: 3px; border: 1px solid #8f959e; ' .
-            'border-radius: 8px; background-color: #fff; cursor: pointer;" ' .
-            'oninput="' . $js . '" onchange="' . $js . '">';
+        $pickerhtml = '<input type="color" id="id_accentcolor_picker" class="vt-accent-color-input" ' .
+            'value="' . s($hex) . '" aria-label="' . $label . '" title="' . s($hex) . '">';
         if ($mform->elementExists('accentcolor_picker')) {
             $mform->getElement('accentcolor_picker')->setValue($pickerhtml);
         }
@@ -303,6 +305,13 @@ class mod_videotrack_mod_form extends moodleform_mod {
             $defaultvalues[$valueel] = 80;
             $defaultvalues['accentcolor'] = '#0ea5e9';
             $defaultvalues['displaymode'] = 0;
+        }
+
+        if ($this->current->instance && empty($defaultvalues['manualtime']) && empty($defaultvalues['videourl'])) {
+            $detected = videotrack_detect_local_video_duration($this->context->id);
+            if ($detected > 0) {
+                $defaultvalues['manualtime'] = $detected;
+            }
         }
 
         if (isset($defaultvalues['manualtime'])) {
@@ -436,10 +445,23 @@ class mod_videotrack_mod_form extends moodleform_mod {
         }
 
         $manualenabled = !empty($data['isgdrive']);
-        $manualh = max(0, (int)($data['manualtime_h'] ?? 0));
-        $manualm = max(0, (int)($data['manualtime_m'] ?? 0));
-        $manuals = max(0, (int)($data['manualtime_s'] ?? 0));
-        $manualseconds = ($manualh * 3600) + ($manualm * 60) + $manuals;
+        $rawh = (int)($data['manualtime_h'] ?? 0);
+        $rawm = (int)($data['manualtime_m'] ?? 0);
+        $raws = (int)($data['manualtime_s'] ?? 0);
+        if ($rawh < 0 || $rawm < 0 || $raws < 0) {
+            $errors['manualtime_group'] = get_string('error_durationrequired', 'mod_videotrack');
+        }
+        $manualseconds = (max(0, $rawh) * 3600) + (max(0, $rawm) * 60) + max(0, $raws);
+
+        $detectedlocal = 0;
+        if ($url === '' && $hasuploadedfile && !empty($draftitemid)) {
+            $detectedlocal = videotrack_detect_area_video_duration(
+                $filecontext->id,
+                'user',
+                'draft',
+                (int)$draftitemid
+            );
+        }
 
         if ($url !== '' && videotrack_is_gdrive_url($url) && $requirestarget) {
             if (!$manualenabled) {
@@ -449,6 +471,14 @@ class mod_videotrack_mod_form extends moodleform_mod {
             }
         } else if ($manualenabled && $manualseconds <= 0) {
             $errors['manualtime_group'] = get_string('error_gdrivemanualtime', 'mod_videotrack');
+        } else if (
+            empty($errors['videourl'])
+            && empty($errors['manualtime_group'])
+            && $requirestarget
+            && $manualseconds <= 0
+            && $detectedlocal <= 0
+        ) {
+            $errors['manualtime_group'] = get_string('error_durationrequired', 'mod_videotrack');
         }
 
         return $errors;

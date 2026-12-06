@@ -79,10 +79,12 @@ $isyoutube = ($ytid !== '');
 
 $fs = get_file_storage();
 
+$videomimetype = '';
 if ($videourl === '') {
     $files = $fs->get_area_files($context->id, 'mod_videotrack', 'video', 0, 'sortorder', false);
     foreach ($files as $f) {
         if (!$f->is_directory() && strpos($f->get_mimetype(), 'video/') === 0) {
+            $videomimetype = $f->get_mimetype();
             $videourl = moodle_url::make_pluginfile_url(
                 $f->get_contextid(),
                 $f->get_component(),
@@ -94,6 +96,11 @@ if ($videourl === '') {
             $isyoutube = false;
             break;
         }
+    }
+} else if (!$isyoutube && !$isgdrive) {
+    $urlpath = strtolower((string)parse_url($videourl, PHP_URL_PATH));
+    if (substr($urlpath, -4) === '.mp4') {
+        $videomimetype = 'video/mp4';
     }
 }
 
@@ -170,6 +177,7 @@ $templatecontext = [
     'reportlabel' => get_string('report', 'mod_videotrack'),
     'backtocoursetext' => get_string('backtocourse', 'mod_videotrack'),
     'videourl' => $videourl,
+    'videomimetype' => $videomimetype,
     'captionsurl' => $captionsurl,
     'captionslang' => substr(current_language(), 0, 2) ?: 'en',
     'hascaptions' => !empty($captionsurl),

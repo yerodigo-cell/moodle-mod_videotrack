@@ -56,228 +56,7 @@ $backlabel = get_string('backtocourse', 'mod_videotrack');
 
 echo $OUTPUT->header();
 
-// Modern report styles scoped to the report container.
-echo '<style>
-.vt-report-card {
-    --vt-accent: ' . s($accentcolor) . ';
-    max-width: 1024px;
-    margin: 20px auto 32px auto;
-    background: #ffffff;
-    border: 1px solid #e2e8f0;
-    border-radius: 16px;
-    box-shadow: 0 12px 32px -4px rgba(15, 23, 42, 0.06), 0 4px 14px -2px rgba(15, 23, 42, 0.04);
-    overflow: hidden;
-}
-.vt-report-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 12px;
-    padding: 14px 24px;
-    background: #ffffff;
-    border-bottom: 1px solid #f1f5f9;
-}
-.vt-report-title-wrap {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-.vt-report-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--vt-accent, #0ea5e9);
-    box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.16);
-    flex-shrink: 0;
-}
-.vt-report-heading {
-    margin: 0;
-    font-size: 1.12rem;
-    font-weight: 700;
-    color: #0f172a;
-    letter-spacing: -0.01em;
-}
-.vt-report-back-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 36px;
-    height: 36px;
-    padding: 0;
-    background-color: var(--vt-accent, #0ea5e9);
-    color: #ffffff !important;
-    border: 0;
-    border-radius: 10px;
-    text-decoration: none !important;
-    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.14);
-    flex-shrink: 0;
-}
-.vt-report-back-btn svg {
-    display: block;
-    transition: transform 0.2s ease;
-}
-.vt-report-back-btn:hover {
-    background-color: var(--vt-accent, #0ea5e9);
-    color: #ffffff !important;
-    filter: brightness(1.06);
-    transform: translateY(-1px);
-    box-shadow: 0 6px 14px rgba(15, 23, 42, 0.18);
-}
-.vt-report-back-btn:hover svg {
-    transform: translateX(-2px);
-}
-.vt-report-table-wrap {
-    padding: 0;
-    overflow-x: auto;
-}
-.vt-report-card table.mod_videotrack_report {
-    margin: 0 !important;
-    border: 0 !important;
-    width: 100%;
-    border-collapse: collapse;
-}
-.vt-report-card table.mod_videotrack_report thead th {
-    background: #f8fafc !important;
-    color: #475569 !important;
-    font-size: 0.78rem !important;
-    font-weight: 700 !important;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
-    padding: 14px 24px !important;
-    border-top: 0 !important;
-    border-left: 0 !important;
-    border-right: 0 !important;
-    border-bottom: 1px solid #e2e8f0 !important;
-}
-.vt-report-card table.mod_videotrack_report tbody td {
-    padding: 16px 24px !important;
-    vertical-align: middle !important;
-    border-left: 0 !important;
-    border-right: 0 !important;
-    border-top: 0 !important;
-    border-bottom: 1px solid #f1f5f9 !important;
-    color: #334155;
-    font-size: 0.92rem;
-}
-.vt-report-card table.mod_videotrack_report tbody tr:last-child td {
-    border-bottom: 0 !important;
-}
-.vt-report-card table.mod_videotrack_report tbody tr:hover td {
-    background-color: #f8fafc !important;
-}
-.vt-report-student {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-    font-weight: 600;
-    color: #0f172a;
-}
-.vt-report-student > a,
-.vt-report-student .userpicture,
-.vt-report-student .userinitials {
-    margin: 0 !important;
-    flex-shrink: 0 !important;
-}
-.vt-report-student > a {
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    width: 38px !important;
-    height: 38px !important;
-    border-radius: 50% !important;
-    text-decoration: none !important;
-}
-.vt-report-student img.userpicture {
-    width: 38px !important;
-    height: 38px !important;
-    border-radius: 50% !important;
-    object-fit: cover !important;
-    display: block !important;
-    border: 1px solid #e2e8f0 !important;
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08) !important;
-}
-.vt-report-student span.userinitials {
-    display: inline-flex !important;
-    align-items: center !important;
-    justify-content: center !important;
-    width: 38px !important;
-    height: 38px !important;
-    min-width: 38px !important;
-    min-height: 38px !important;
-    border-radius: 50% !important;
-    background-color: #f1f5f9 !important;
-    border: 1px solid #cbd5e1 !important;
-    color: var(--vt-accent, #0ea5e9) !important;
-    font-size: 0.82rem !important;
-    font-weight: 700 !important;
-    letter-spacing: 0.02em !important;
-    line-height: 1 !important;
-    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05) !important;
-    box-sizing: border-box !important;
-}
-.vt-report-progress-cell {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    min-width: 220px;
-}
-.vt-report-track {
-    flex: 1;
-    height: 8px;
-    border-radius: 999px;
-    background-color: #f1f5f9;
-    overflow: hidden;
-    box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.05);
-}
-.vt-report-fill {
-    height: 100%;
-    border-radius: 999px;
-    background: var(--vt-accent, #0ea5e9);
-    transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
-}
-.vt-report-pct-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 52px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    color: var(--vt-accent, #0ea5e9);
-    font-size: 0.82rem;
-    font-weight: 700;
-    line-height: 1;
-}
-.vt-report-status-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 12px;
-    border-radius: 999px;
-    font-size: 0.8rem;
-    font-weight: 600;
-    line-height: 1;
-}
-.vt-report-status-done {
-    background: #f0fdf4;
-    border: 1px solid #bbf7d0;
-    color: #059669;
-}
-.vt-report-status-pending {
-    background: #f8fafc;
-    border: 1px solid #e2e8f0;
-    color: #64748b;
-}
-.vt-report-date {
-    color: #64748b;
-    font-size: 0.88rem;
-}
-</style>';
-
-echo '<div class="vt-report-card">';
+echo html_writer::start_div('vt-report-card', ['style' => '--vt-accent: ' . $accentcolor . ';']);
 echo '  <div class="vt-report-top">';
 echo '    <div class="vt-report-title-wrap">';
 echo '      <span class="vt-report-dot"></span>';
@@ -295,7 +74,7 @@ echo '    </a>';
 echo '  </div>';
 
 if (groups_get_activity_groupmode($cm) != NOGROUPS) {
-    echo '<div style="padding: 12px 24px 0 24px;">';
+    echo '<div class="vt-report-groups">';
     groups_print_activity_menu($cm, $PAGE->url);
     echo '</div>';
 }
@@ -314,7 +93,7 @@ $users = videotrack_get_report_users($context, $cm, $allprogress);
 $targetpercent = (int)$videotrack->targetpercent;
 
 if (empty($users)) {
-    echo '<div style="padding: 24px;">';
+    echo '<div class="vt-report-empty">';
     echo $OUTPUT->notification(get_string('noresponses', 'mod_videotrack'), 'info');
     echo '</div>';
 } else {
@@ -346,7 +125,7 @@ if (empty($users)) {
             core_text::substr(trim((string)($user->lastname ?? '')), 0, 1)
         );
         if ($initials === '') {
-            $initials = 'U';
+            $initials = get_string('defaultuserinitial', 'mod_videotrack');
         }
         $fallbackavatar = '<span class="userinitials size-38">' . s($initials) . '</span>';
 
@@ -416,6 +195,6 @@ if (empty($users)) {
     echo '</div>';
 }
 
-echo '</div>';
+echo html_writer::end_div();
 
 echo $OUTPUT->footer();

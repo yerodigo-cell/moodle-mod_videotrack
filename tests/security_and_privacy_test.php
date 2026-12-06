@@ -341,9 +341,9 @@ final class security_and_privacy_test extends provider_testcase {
     }
 
     /**
-     * VTRK-SEC-001: Realistic incremental playback completes the activity when duration is unknown (manualtime=0).
+     * VTRK-SEC-001: Rejects any positive progress increment when server has no trustworthy duration (manualtime=0).
      */
-    public function test_save_progress_incremental_playback_completes_activity_unknown_duration(): void {
+    public function test_save_progress_rejects_advancing_reports_when_duration_is_unknown(): void {
         global $DB;
 
         [$course, $student, $videotrack, $cm] = $this->setup_activity([
@@ -352,6 +352,7 @@ final class security_and_privacy_test extends provider_testcase {
         ]);
         $this->setUser($student);
 
+        // Baseline initialization at 0% / 0s is allowed.
         $initres = save_progress::execute($cm->id, 0, 0);
         $this->assertTrue($initres['success']);
 
@@ -360,6 +361,18 @@ final class security_and_privacy_test extends provider_testcase {
             'userid' => $student->id,
         ], '*', MUST_EXIST);
 
+        // 9-second console bypass sequence [[4, 25], [7, 46], [10, 66], [13, 86]] must be rejected at every step.
+        foreach ([[4, 25, 3], [7, 46, 2], [10, 66, 2], [13, 86, 2]] as [$sec, $pct, $wait]) {
+            $progress = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
+            $progress->timecreated -= $wait;
+            $progress->timemodified -= $wait;
+            $DB->update_record('videotrack_progress', $progress);
+
+            $res = save_progress::execute($cm->id, $pct, $sec);
+            $this->assertFalse($res['success']);
+        }
+
+        // Longer spaced sequence without configured duration must also remain at 0% and incomplete.
         foreach ([20, 40, 60, 80] as $step) {
             $progress = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
             $progress->timecreated -= 20;
@@ -367,20 +380,21 @@ final class security_and_privacy_test extends provider_testcase {
             $DB->update_record('videotrack_progress', $progress);
 
             $res = save_progress::execute($cm->id, $step, $step);
-            $this->assertTrue($res['success']);
+            $this->assertFalse($res['success']);
         }
 
         $updated = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
-        $this->assertEquals(1, (int)$updated->iscompleted);
-        $this->assertEquals(80, (int)$updated->highestpercent);
+        $this->assertEquals(0, (int)$updated->iscompleted);
+        $this->assertEquals(0, (int)$updated->highestpercent);
+        $this->assertEquals(0, (int)$updated->highesttime);
 
         $completion = new \completion_info($course);
         $compdata = $completion->get_data($cm, false, $student->id);
-        $this->assertEquals(COMPLETION_COMPLETE, (int)$compdata->completionstate);
+        $this->assertEquals(COMPLETION_INCOMPLETE, (int)$compdata->completionstate);
     }
 
     /**
-     * VTRK-SEC-001: Rejects accumulated percentage jumps with small currenttime (< 5s) when manualtime=0.
+     * VTRK-SEC-001: Rejects small-time accumulated increments without duration and verifies 53s configured resume flow.
      */
     public function test_save_progress_rejects_small_time_accumulated_increments_without_duration(): void {
         global $DB;
@@ -391,7 +405,7 @@ final class security_and_privacy_test extends provider_testcase {
         $this->setUser($student);
         $completion = new \completion_info($course);
 
-        // 1. Exact sequence reported by security review: (25, 1), (50, 2), (75, 3), (100, 4) spaced >1s apart.
+        // 1. Sequence (25, 1), (50, 2), (75, 3), (100, 4) spaced >1s apart must be rejected.
         [$vta, $cma] = $this->create_videotrack_in_course($course, [
             'targetpercent' => 80,
             'manualtime' => 0,
@@ -420,7 +434,7 @@ final class security_and_privacy_test extends provider_testcase {
         $this->assertEquals(0, (int)$updateda->iscompleted);
         $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cma, false, $student->id)->completionstate);
 
-        // 2. Grace-window sequence: (25, 4), (50, 6), (75, 8), (100, 10) spaced 1s apart must also be rejected.
+        // 2. Grace-window sequence (25, 4), (50, 6), (75, 8), (100, 10) spaced 1s apart must also be rejected.
         [$vtb, $cmb] = $this->create_videotrack_in_course($course, [
             'targetpercent' => 80,
             'manualtime' => 0,
@@ -448,39 +462,11 @@ final class security_and_privacy_test extends provider_testcase {
         $this->assertEquals(0, (int)$updatedb->iscompleted);
         $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cmb, false, $student->id)->completionstate);
 
-        // 3. Adaptive sequence within tolerance at currenttime < 5s derives server percent (<= 26%) instead of client percent.
-        [$vtc, $cmc] = $this->create_videotrack_in_course($course, [
-            'targetpercent' => 80,
-            'manualtime' => 0,
-        ]);
-        $this->assertTrue(save_progress::execute($cmc->id, 0, 0)['success']);
-
-        foreach ([[9, 1], [16, 2], [23, 3], [29, 4]] as [$pct, $sec]) {
-            $progc = $DB->get_record('videotrack_progress', [
-                'videotrackid' => $vtc->id,
-                'userid' => $student->id,
-            ], '*', MUST_EXIST);
-            $progc->timecreated -= 2;
-            $progc->timemodified -= 2;
-            $DB->update_record('videotrack_progress', $progc);
-
-            $res = save_progress::execute($cmc->id, $pct, $sec);
-            $this->assertTrue($res['success']);
-        }
-
-        $updatedc = $DB->get_record('videotrack_progress', [
-            'videotrackid' => $vtc->id,
-            'userid' => $student->id,
-        ], '*', MUST_EXIST);
-        $this->assertEquals(26, (int)$updatedc->highestpercent);
-        $this->assertEquals(0, (int)$updatedc->iscompleted);
-        $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cmc, false, $student->id)->completionstate);
-
-        // 4. Legitimate 53-second external video (e.g. HeyGen) resumed from 30% saves 35%, 38%, 42%, 57%, and completes at 80%.
+        // 3. Legitimate 53-second external video (manualtime=53) resumed from legacy highesttime=0 row completes at 80%.
         [$vtd, $cmd] = $this->create_videotrack_in_course($course, [
             'videourl' => 'https://resource2.heygen.ai/transcoded/avatar53s.mp4',
             'targetpercent' => 80,
-            'manualtime' => 0,
+            'manualtime' => 53,
         ]);
         $now = time();
         $DB->insert_record('videotrack_progress', (object)[
@@ -493,7 +479,7 @@ final class security_and_privacy_test extends provider_testcase {
             'timemodified' => $now - 10,
         ]);
 
-        foreach ([[35, 18, 3], [38, 20, 2], [42, 22, 2], [57, 30, 8], [80, 43, 13]] as [$pct, $sec, $wait]) {
+        foreach ([[35, 19, 4], [39, 21, 2], [43, 23, 2], [58, 31, 8], [81, 43, 12]] as [$pct, $sec, $wait]) {
             $progd = $DB->get_record('videotrack_progress', [
                 'videotrackid' => $vtd->id,
                 'userid' => $student->id,
@@ -1091,5 +1077,185 @@ final class security_and_privacy_test extends provider_testcase {
         $contentwithdesc = $cminfowithdesc->get_formatted_content(['overflowdiv' => true, 'noclean' => true]);
         $this->assertStringContainsString('Internal description text', $contentwithdesc);
         $this->assertStringContainsString('vt-course-card', $contentwithdesc);
+    }
+
+    /**
+     * Local uploaded WebM files auto-resolve exact server duration from EBML Segment/Info headers.
+     */
+    public function test_save_progress_detects_uploaded_webm_duration_when_manualtime_is_zero(): void {
+        global $DB;
+
+        [$course, $student, $videotrack, $cm] = $this->setup_activity([
+            'videourl' => '',
+            'targetpercent' => 80,
+            'manualtime' => 0,
+        ]);
+        $context = \context_module::instance($cm->id);
+        $this->setUser($student);
+
+        // Build a minimal EBML/WebM header with Segment (unknown streaming size), TimestampScale=1000000, Duration=20000.0 (20s).
+        $ebmlhdr = "\x1A\x45\xDF\xA3\x84\x42\x82\x81\x77";
+        $timescaleel = "\x2A\xD7\xB1\x83\x0F\x42\x40";
+        $durationel = "\x44\x89\x84" . pack('G', 20000.0);
+        $infobody = $timescaleel . $durationel;
+        $infoel = "\x15\x49\xA9\x66" . chr(0x80 | strlen($infobody)) . $infobody;
+        $webmbytes = $ebmlhdr . "\x18\x53\x80\x67\x01\xFF\xFF\xFF\xFF\xFF\xFF\xFF" . $infoel;
+
+        $fs = get_file_storage();
+        $fs->create_file_from_string([
+            'contextid' => $context->id,
+            'component' => 'mod_videotrack',
+            'filearea' => 'video',
+            'itemid' => 0,
+            'filepath' => '/',
+            'filename' => 'clip20s.webm',
+        ], $webmbytes);
+
+        $this->assertSame(20, videotrack_detect_local_video_duration($context->id));
+
+        $this->assertTrue(save_progress::execute($cm->id, 0, 0)['success']);
+        $progress = $DB->get_record('videotrack_progress', [
+            'videotrackid' => $videotrack->id,
+            'userid' => $student->id,
+        ], '*', MUST_EXIST);
+
+        // Inflated 80% claim at 4s on a 20s WebM file must be rejected.
+        $progress->timecreated -= 4;
+        $progress->timemodified -= 4;
+        $DB->update_record('videotrack_progress', $progress);
+        $this->assertFalse(save_progress::execute($cm->id, 80, 4)['success']);
+
+        // Legitimate 80% at 16s after 16s elapsed completes the activity.
+        $progress = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
+        $progress->timecreated -= 12;
+        $progress->timemodified -= 12;
+        $DB->update_record('videotrack_progress', $progress);
+        $this->assertTrue(save_progress::execute($cm->id, 80, 16)['success']);
+
+        $completion = new \completion_info($course);
+        $this->assertEquals(COMPLETION_COMPLETE, (int)$completion->get_data($cm, false, $student->id)->completionstate);
+    }
+
+    /**
+     * Form validation requires duration when targetpercent > 0 unless server can detect local draft video duration.
+     */
+    public function test_mod_form_validation_requires_duration_for_unverified_sources(): void {
+        global $CFG, $PAGE;
+
+        require_once($CFG->dirroot . '/mod/videotrack/mod_form.php');
+
+        $this->resetAfterTest(true);
+        $course = $this->getDataGenerator()->create_course(['enablecompletion' => 1]);
+        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher');
+        $this->setUser($teacher);
+
+        $PAGE->set_course($course);
+        $PAGE->set_url('/course/modedit.php', ['add' => 'videotrack', 'course' => $course->id]);
+
+        $module = $GLOBALS['DB']->get_record('modules', ['name' => 'videotrack'], '*', MUST_EXIST);
+        $data = new \stdClass();
+        $data->course = $course->id;
+        $data->section = 0;
+        $data->module = $module->id;
+        $data->modulename = 'videotrack';
+        $data->instance = '';
+        $data->add = 'videotrack';
+        $data->update = 0;
+        $data->return = 0;
+        $data->sr = 0;
+        $data->cmidnumber = '';
+
+        $mform = new \mod_videotrack_mod_form($data, 0, null, $course);
+
+        $base = [
+            'name' => 'Tracked Lecture',
+            'introeditor' => ['text' => 'Intro', 'format' => FORMAT_HTML, 'itemid' => 0],
+            'videourl' => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            'video' => file_get_unused_draft_itemid(),
+            'captions' => 0,
+            'transcription' => 0,
+            'isgdrive' => 0,
+            'manualtime_h' => 0,
+            'manualtime_m' => 0,
+            'manualtime_s' => 0,
+            'displaymode' => 0,
+            'accentcolor' => '#0ea5e9',
+            'focusmode' => 0,
+            'completionunlocked' => 1,
+            'completion' => COMPLETION_TRACKING_AUTOMATIC,
+            'targetpercentenabled' => 1,
+            'targetpercent' => 80,
+        ];
+
+        // 1. YouTube URL with targetpercent=80 and 00:00:00 duration fails validation.
+        $err1 = $mform->validation($base, []);
+        $this->assertArrayHasKey('manualtime_group', $err1);
+
+        // 2. YouTube URL with targetpercent=80 and positive duration passes.
+        $withdur = array_merge($base, ['manualtime_m' => 3, 'manualtime_s' => 32]);
+        $err2 = $mform->validation($withdur, []);
+        $this->assertArrayNotHasKey('manualtime_group', $err2);
+
+        // 3. YouTube URL in free exploration mode (targetpercentenabled=0) passes without duration.
+        $freemode = array_merge($base, ['targetpercentenabled' => 0]);
+        $err3 = $mform->validation($freemode, []);
+        $this->assertArrayNotHasKey('manualtime_group', $err3);
+
+        // 4. Uploaded local MP4 with readable duration passes even with 00:00:00 in manualtime fields.
+        $userctx = \context_user::instance($teacher->id);
+        $mp4draft = file_get_unused_draft_itemid();
+        $ftyp = pack('Na4a4N', 16, 'ftyp', 'isom', 512);
+        $mvhdpayload = chr(0) . str_repeat(chr(0), 3) . pack('NNNN', 0, 0, 1000, 25000) . str_repeat(chr(0), 80);
+        $mvhd = pack('Na4', 8 + strlen($mvhdpayload), 'mvhd') . $mvhdpayload;
+        $moov = pack('Na4', 8 + strlen($mvhd), 'moov') . $mvhd;
+        get_file_storage()->create_file_from_string([
+            'contextid' => $userctx->id,
+            'component' => 'user',
+            'filearea' => 'draft',
+            'itemid' => $mp4draft,
+            'filepath' => '/',
+            'filename' => 'local25s.mp4',
+        ], $ftyp . $moov);
+
+        $localmp4 = array_merge($base, ['videourl' => '', 'video' => $mp4draft]);
+        $err4 = $mform->validation($localmp4, []);
+        $this->assertArrayNotHasKey('manualtime_group', $err4);
+
+        // 5. Uploaded local video with unreadable header (.ogv stub) and 00:00:00 fails validation.
+        $ogvdraft = file_get_unused_draft_itemid();
+        get_file_storage()->create_file_from_string([
+            'contextid' => $userctx->id,
+            'component' => 'user',
+            'filearea' => 'draft',
+            'itemid' => $ogvdraft,
+            'filepath' => '/',
+            'filename' => 'unreadable.ogv',
+        ], str_repeat('OggS', 16));
+
+        $localogv = array_merge($base, ['videourl' => '', 'video' => $ogvdraft]);
+        $err5 = $mform->validation($localogv, []);
+        $this->assertArrayHasKey('manualtime_group', $err5);
+    }
+
+    /**
+     * Course module instance list viewed event triggers with course context.
+     */
+    public function test_instance_list_viewed_event_triggers(): void {
+        $this->resetAfterTest(true);
+        $course = $this->getDataGenerator()->create_course();
+        $coursecontext = \context_course::instance($course->id);
+
+        $sink = $this->redirectEvents();
+        $event = \mod_videotrack\event\course_module_instance_list_viewed::create([
+            'context' => $coursecontext,
+        ]);
+        $event->add_record_snapshot('course', $course);
+        $event->trigger();
+        $events = $sink->get_events();
+        $sink->close();
+
+        $this->assertCount(1, $events);
+        $this->assertInstanceOf(\mod_videotrack\event\course_module_instance_list_viewed::class, $events[0]);
+        $this->assertEquals($coursecontext->id, $events[0]->contextid);
     }
 }

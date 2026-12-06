@@ -24,6 +24,7 @@
         "cmid": 42,
         "activityname": "Introduction Video",
         "videourl": "https://example.com/video.mp4",
+        "videomimetype": "video/mp4",
         "isyoutube": false,
         "ytid": "",
         "isgdrive": false,
@@ -262,7 +263,7 @@
                 <!-- Native HTML5 Player (Local files / Direct MP4) -->
                 <div class="vt-video-container vt-html5-container" style="border-radius: 0; overflow: hidden; background: #000; display: flex; align-items: center; justify-content: center; width: 100%; height: var(--vt-h5-h, auto);">
                     <video id="videotrack-player" preload="metadata" playsinline style="width: 100%; max-height: var(--vt-h5-maxh, 650px); object-fit: contain; display: block;">
-                        <source src="{{videourl}}" type="video/mp4">
+                        <source src="{{videourl}}"{{#videomimetype}} type="{{videomimetype}}"{{/videomimetype}}>
                         {{#hascaptions}}
                         <track id="vt-captions-track" kind="captions" src="{{captionsurl}}" srclang="{{captionslang}}" label="{{#str}}subtitles, mod_videotrack{{/str}}" default>
                         {{/hascaptions}}

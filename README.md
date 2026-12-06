@@ -19,7 +19,7 @@
 * **Interactive Emoji Reactions:** Students can react in real time using a floating emoji bar, placing visual reaction markers along the video timeline.
 * **Custom Accent Colour (Native Colour Picker):** Teachers can choose the accent colour visually using the browser's native HTML5 colour picker (`<input type="color">`, defaulting to `#0ea5e9` while preserving existing saved hex colours) to match course or institutional branding across the progress bar, seek bar, buttons, transcription accents, and report badges.
 * **Server-Side Security & GDPR Privacy Compliance:**
-  * Per-increment and cumulative wall-clock plausibility checks in `mod_videotrack_save_progress`, deriving every progress increment on the server from validated playback position and elapsed wall-clock time both with and without configured `manualtime`.
+  * Per-increment and cumulative wall-clock plausibility checks in `mod_videotrack_save_progress`, deriving every progress increment on the server strictly from validated playback position and authoritative server-stored video duration (auto-detected in the activity settings form for YouTube, direct MP4/WebM URLs, and uploaded files, and verified directly from local MP4/MOV/M4V/WebM headers on the server).
   * Strict HTTPS host allowlist and TLS peer verification for HeyGen (`app.heygen.com` and `resource2.heygen.ai`, redirects disabled on instance save/update) and Google Drive (`drive.google.com`).
   * Full Moodle Privacy API coverage (`core_privacy`) for both `videotrack_progress` and `videotrack_reactions`.
 

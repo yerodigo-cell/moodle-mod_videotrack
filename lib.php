@@ -637,6 +637,14 @@ function videotrack_add_instance($videotrack, $mform = null) {
         );
     }
 
+    if (trim((string)($videotrack->videourl ?? '')) === '' && empty($videotrack->isgdrive)) {
+        $detected = videotrack_detect_local_video_duration($context->id);
+        if ($detected > 0 && (int)($videotrack->manualtime ?? 0) !== $detected) {
+            $videotrack->manualtime = $detected;
+            $DB->set_field('videotrack', 'manualtime', $detected, ['id' => $id]);
+        }
+    }
+
     if (isset($videotrack->captions)) {
         file_save_draft_area_files(
             $videotrack->captions,
@@ -710,6 +718,14 @@ function videotrack_update_instance($videotrack, $mform = null) {
             0,
             ['subdirs' => 0, 'maxfiles' => 1]
         );
+    }
+
+    if (trim((string)($videotrack->videourl ?? '')) === '' && empty($videotrack->isgdrive)) {
+        $detected = videotrack_detect_local_video_duration($context->id);
+        if ($detected > 0 && (int)($videotrack->manualtime ?? 0) !== $detected) {
+            $videotrack->manualtime = $detected;
+            $DB->set_field('videotrack', 'manualtime', $detected, ['id' => $videotrack->id]);
+        }
     }
 
     if (isset($videotrack->captions)) {
@@ -1008,14 +1024,32 @@ function videotrack_get_report_users(
 }
 
 /**
- * Reads the duration in whole seconds from a locally uploaded ISO BMFF (MP4/MOV/M4V) video file, if present.
+ * Reads the duration in whole seconds from a locally uploaded video file (ISO BMFF MP4/MOV/M4V or WebM/MKV).
  *
  * @param int $contextid Module context ID.
  * @return int Detected duration in seconds (> 0), or 0 if unavailable.
  */
 function videotrack_detect_local_video_duration(int $contextid): int {
+    return videotrack_detect_area_video_duration($contextid, 'mod_videotrack', 'video', 0);
+}
+
+/**
+ * Reads the duration in whole seconds from the first readable video file in a Moodle file area.
+ *
+ * @param int $contextid Context ID owning the file area.
+ * @param string $component Component name (e.g. mod_videotrack or user).
+ * @param string $filearea File area name (e.g. video or draft).
+ * @param int $itemid Item ID within the file area.
+ * @return int Detected duration in seconds (> 0), or 0 if unavailable.
+ */
+function videotrack_detect_area_video_duration(
+    int $contextid,
+    string $component = 'mod_videotrack',
+    string $filearea = 'video',
+    int $itemid = 0
+): int {
     $fs = get_file_storage();
-    $files = $fs->get_area_files($contextid, 'mod_videotrack', 'video', 0, 'sortorder', false);
+    $files = $fs->get_area_files($contextid, $component, $filearea, $itemid, 'sortorder', false);
     if (empty($files)) {
         return 0;
     }
@@ -1025,7 +1059,7 @@ function videotrack_detect_local_video_duration(int $contextid): int {
             continue;
         }
         $filesize = (int)$file->get_filesize();
-        if ($filesize < 32) {
+        if ($filesize < 24) {
             continue;
         }
         $handle = $file->get_content_file_handle();
@@ -1034,6 +1068,9 @@ function videotrack_detect_local_video_duration(int $contextid): int {
         }
         try {
             $duration = videotrack_parse_mp4_duration_from_stream($handle, $filesize);
+            if ($duration <= 0) {
+                $duration = videotrack_parse_ebml_duration_from_stream($handle, $filesize);
+            }
             if ($duration > 0) {
                 return $duration;
             }
@@ -1149,6 +1186,165 @@ function videotrack_parse_mp4_duration_from_stream($handle, int $filesize): int 
     }
 
     return 0;
+}
+
+/**
+ * Parses the Segment/Info duration from a seekable EBML (WebM/Matroska) video stream.
+ *
+ * @param resource $handle Open binary stream handle.
+ * @param int $filesize Total stream length in bytes.
+ * @return int Duration in whole seconds, or 0 if not found.
+ */
+function videotrack_parse_ebml_duration_from_stream($handle, int $filesize): int {
+    if ($filesize < 24 || fseek($handle, 0) !== 0) {
+        return 0;
+    }
+    $readlen = min($filesize, 262144);
+    $data = fread($handle, $readlen);
+    if ($data === false || strlen($data) < 24) {
+        return 0;
+    }
+
+    $limit = strlen($data);
+    $pos = 0;
+
+    // 1. Verify EBML header element (0x1A45DFA3) and skip its payload.
+    $ebmlid = videotrack_read_ebml_id($data, $pos, $limit);
+    $ebmlsize = videotrack_read_ebml_size($data, $pos, $limit);
+    if ($ebmlid !== 0x1A45DFA3 || $ebmlsize === null || $ebmlsize < 0 || ($pos + $ebmlsize) > $limit) {
+        return 0;
+    }
+    $pos += $ebmlsize;
+
+    // 2. Locate Segment element (0x18538067).
+    $segid = videotrack_read_ebml_id($data, $pos, $limit);
+    $segsize = videotrack_read_ebml_size($data, $pos, $limit);
+    if ($segid !== 0x18538067 || $segsize === null) {
+        return 0;
+    }
+    $segend = ($segsize < 0) ? $limit : min($limit, $pos + $segsize);
+
+    // 3. Scan Segment children up to Info (0x1549A966), stopping early on Cluster (0x1F43B675).
+    $maxelements = 64;
+    for ($i = 0; $i < $maxelements && $pos < $segend; $i++) {
+        $elid = videotrack_read_ebml_id($data, $pos, $segend);
+        $elsize = videotrack_read_ebml_size($data, $pos, $segend);
+        if ($elid === null || $elsize === null || $elsize < 0 || $elid === 0x1F43B675) {
+            return 0;
+        }
+        if ($elid === 0x1549A966) {
+            $infoend = min($segend, $pos + $elsize);
+            $timestampscale = 1000000;
+            $rawduration = 0.0;
+
+            for ($j = 0; $j < $maxelements && $pos < $infoend; $j++) {
+                $cid = videotrack_read_ebml_id($data, $pos, $infoend);
+                $csize = videotrack_read_ebml_size($data, $pos, $infoend);
+                if ($cid === null || $csize === null || $csize < 0 || ($pos + $csize) > $infoend) {
+                    break;
+                }
+                if ($cid === 0x2AD7B1 && $csize >= 1 && $csize <= 8) {
+                    $scale = 0;
+                    for ($k = 0; $k < $csize; $k++) {
+                        $scale = ($scale << 8) | ord($data[$pos + $k]);
+                    }
+                    if ($scale > 0) {
+                        $timestampscale = $scale;
+                    }
+                } else if ($cid === 0x4489 && $csize === 4) {
+                    $rawduration = (float)unpack('Gval', substr($data, $pos, 4))['val'];
+                } else if ($cid === 0x4489 && $csize === 8) {
+                    $rawduration = (float)unpack('Eval', substr($data, $pos, 8))['val'];
+                }
+                $pos += $csize;
+            }
+
+            if (is_finite($rawduration) && $rawduration > 0.0 && $timestampscale > 0) {
+                $seconds = ($rawduration * $timestampscale) / 1000000000.0;
+                return ($seconds > 0.0) ? max(1, (int)round($seconds)) : 0;
+            }
+            return 0;
+        }
+        if (($pos + $elsize) > $segend) {
+            return 0;
+        }
+        $pos += $elsize;
+    }
+
+    return 0;
+}
+
+/**
+ * Reads a 1-to-4 byte EBML Element ID from a binary buffer, preserving the VINT marker bit.
+ *
+ * @param string $data Binary buffer.
+ * @param int $pos Current byte offset (advanced on success).
+ * @param int $limit Upper bound offset in $data.
+ * @return int|null Element ID or null if truncated/invalid.
+ */
+function videotrack_read_ebml_id(string $data, int &$pos, int $limit): ?int {
+    if ($pos >= $limit) {
+        return null;
+    }
+    $first = ord($data[$pos]);
+    if ($first >= 0x80) {
+        $len = 1;
+    } else if ($first >= 0x40) {
+        $len = 2;
+    } else if ($first >= 0x20) {
+        $len = 3;
+    } else if ($first >= 0x10) {
+        $len = 4;
+    } else {
+        return null;
+    }
+    if (($pos + $len) > $limit) {
+        return null;
+    }
+    $id = 0;
+    for ($i = 0; $i < $len; $i++) {
+        $id = ($id << 8) | ord($data[$pos + $i]);
+    }
+    $pos += $len;
+    return $id;
+}
+
+/**
+ * Reads a 1-to-8 byte EBML VINT data size from a binary buffer (-1 if unknown/streaming size).
+ *
+ * @param string $data Binary buffer.
+ * @param int $pos Current byte offset (advanced on success).
+ * @param int $limit Upper bound offset in $data.
+ * @return int|null Non-negative byte length, -1 for unknown size, or null if truncated/invalid.
+ */
+function videotrack_read_ebml_size(string $data, int &$pos, int $limit): ?int {
+    if ($pos >= $limit) {
+        return null;
+    }
+    $first = ord($data[$pos]);
+    if ($first === 0) {
+        return null;
+    }
+    $len = 1;
+    $mask = 0x80;
+    while ($mask > 0 && ($first & $mask) === 0) {
+        $len++;
+        $mask >>= 1;
+    }
+    if ($mask === 0 || ($pos + $len) > $limit) {
+        return null;
+    }
+    $val = $first & ($mask - 1);
+    $allones = ($val === ($mask - 1));
+    for ($i = 1; $i < $len; $i++) {
+        $byte = ord($data[$pos + $i]);
+        if ($byte !== 0xFF) {
+            $allones = false;
+        }
+        $val = ($val << 8) | $byte;
+    }
+    $pos += $len;
+    return $allones ? -1 : $val;
 }
 
 /**

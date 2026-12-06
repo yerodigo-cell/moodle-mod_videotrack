@@ -34,10 +34,18 @@ if (class_exists(\core_courseformat\activityoverviewbase::class)) {
     \core_courseformat\activityoverviewbase::redirect_to_overview_page($course->id, 'videotrack');
 }
 
+$coursecontext = context_course::instance($course->id);
+
+$event = \mod_videotrack\event\course_module_instance_list_viewed::create([
+    'context' => $coursecontext,
+]);
+$event->add_record_snapshot('course', $course);
+$event->trigger();
+
 $PAGE->set_url('/mod/videotrack/index.php', ['id' => $course->id]);
 $PAGE->set_title(format_string($course->fullname) . ': ' . get_string('modulenameplural', 'mod_videotrack'));
 $PAGE->set_heading(format_string($course->fullname));
-$PAGE->set_context(context_course::instance($course->id));
+$PAGE->set_context($coursecontext);
 
 echo $OUTPUT->header();
 echo $OUTPUT->heading(get_string('modulenameplural', 'mod_videotrack'));
