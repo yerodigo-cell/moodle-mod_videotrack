@@ -1169,6 +1169,11 @@ final class security_and_privacy_test extends provider_testcase {
 
         $base = [
             'name' => 'Tracked Lecture',
+            'modulename' => 'videotrack',
+            'instance' => 0,
+            'coursemodule' => 0,
+            'cmidnumber' => '',
+            'availabilityconditionsjson' => '',
             'introeditor' => ['text' => 'Intro', 'format' => FORMAT_HTML, 'itemid' => 0],
             'videourl' => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
             'video' => file_get_unused_draft_itemid(),
@@ -1183,6 +1188,7 @@ final class security_and_privacy_test extends provider_testcase {
             'focusmode' => 0,
             'completionunlocked' => 1,
             'completion' => COMPLETION_TRACKING_AUTOMATIC,
+            'completionview' => 1,
             'targetpercentenabled' => 1,
             'targetpercent' => 80,
         ];
