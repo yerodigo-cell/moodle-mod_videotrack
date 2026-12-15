@@ -380,6 +380,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     }
                 }])[0].done(function(res) {
                     isSaving = false;
+                    if (res && res.completed && !isFreeNavigation) {
+                        // Shown once the server has stored the completion, never on the page's own count.
+                        $('#vt-success-msg.d-none').removeClass('d-none').hide().fadeIn('slow');
+                    }
                     if (res && res.success) {
                         if (reqPercent > lastSavedPercent) {
                             lastSavedPercent = reqPercent;
@@ -388,7 +392,8 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                             lastSavedTime = reqTime;
                         }
                         window.videotrackLastSavedPercent = lastSavedPercent;
-                        notifyParentProgress(lastSavedPercent);
+                        // The course page shows what the server stored, which can be below what was sent.
+                        notifyParentProgress(typeof res.percent === 'number' ? res.percent : lastSavedPercent);
                     } else if (forceSave && !isRetry && (reqPercent > lastSavedPercent || reqTime > lastSavedTime)) {
                         // Retry once after 1.05s if paused/flushed in the same Unix second as a prior auto-save.
                         setTimeout(function() {
@@ -458,7 +463,6 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     if (!isFreeNavigation && floorPercent >= targetPercent && !completed) {
                         completed = true;
                         justCompleted = true;
-                        $('#vt-success-msg').removeClass('d-none').hide().fadeIn('slow');
                     }
 
                     if (justCompleted || floorPercent >= 100 || (floorPercent - lastSavedPercent >= 5)) {

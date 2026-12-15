@@ -2,6 +2,24 @@
 
 All notable changes to this project are documented in this file.
 
+## [Unreleased]
+
+### Fixed
+* **Overlapping progress saves of one learner no longer lose the completion (`2026121500`):** `save_progress` read the learner's `videotrack_progress` row, decided and wrote the whole row back with no lock. Two sessions of the same learner (two devices or browsers), and on a site that sets `$CFG->enable_read_only_sessions` also two tabs of one browser or a save the browser gave up on while the server still ran it (`readonlysession` since `1.7.3`), could both read the row before either wrote: the later write put back `iscompleted = 0` and a lower percentage over a completion, or wrote between the completing write and core's read of the row, so the completion was never recorded.
+  * Every writer that decides from the row now holds a per-(activity, learner) core lock (`\mod_videotrack\local\progress_lock`) between its read and its write, reads the row from the primary database, and writes only the columns it decides; a completion is never written back to `0`. A save that cannot take the lock within five seconds stores nothing and answers `success: false`.
+  * `videotrack_handle_view_progress()` creates the learner's first row under the same lock, and refreshes the start time of an untouched row with a statement that repeats the "untouched" condition, so opening the activity while the first save is on its way no longer resets the progress to `0`.
+  * `mod_videotrack_save_progress` also returns the stored `percent`, `time` and `completed`. The player shows the completion check only when the server answers `completed`, not when its own count reaches the target, and the course page shows the stored percentage.
+  * **Backing PHPUnit tests (`tests/progress_race_test.php`, PHP 8.1+, requests interleaved as Fibers):**
+    * `test_the_same_saves_one_after_the_other_keep_the_completion`
+    * `test_a_save_that_read_before_a_completion_does_not_undo_it`
+    * `test_a_completion_is_recorded_when_another_save_overlaps`
+    * `test_a_view_during_the_first_save_keeps_the_progress`
+    * `test_a_first_view_during_the_first_save_creates_one_row`
+    * `test_a_save_without_the_lock_writes_nothing`
+    * `test_the_answer_reports_the_stored_progress`
+
+---
+
 ## [1.7.4] - 2026-12-06
 
 ### Security, Validation & Moodle Compliance Fixes

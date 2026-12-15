@@ -468,31 +468,50 @@ function videotrack_handle_view_progress(
     $ismanualtrack = !empty($videotrack->isgdrive) && $manualtime > 0;
     $istracked = (!$isgdrive || $ismanualtrack);
 
-    $progress = $DB->get_record('videotrack_progress', [
-        'videotrackid' => $videotrack->id,
-        'userid' => $userid,
-    ]);
+    $videotrackid = (int)$videotrack->id;
+    $progress = \mod_videotrack\local\progress_lock::read($videotrackid, $userid);
 
     if ($istracked) {
         if (!$progress) {
-            $progress = new stdClass();
-            $progress->videotrackid = $videotrack->id;
-            $progress->userid = $userid;
-            $progress->highestpercent = 0;
-            $progress->highesttime = 0;
-            $progress->iscompleted = 0;
-            $progress->timecreated = $now;
-            $progress->timemodified = $now;
-            $progress->id = $DB->insert_record('videotrack_progress', $progress);
+            // Create the first row under the learner's lock, which a save of another tab may hold.
+            $lock = \mod_videotrack\local\progress_lock::acquire(
+                $videotrackid,
+                $userid,
+                \mod_videotrack\local\progress_lock::VIEW_TIMEOUT
+            );
+            if ($lock) {
+                try {
+                    $progress = \mod_videotrack\local\progress_lock::read($videotrackid, $userid);
+                    if (!$progress) {
+                        $progress = new stdClass();
+                        $progress->videotrackid = $videotrackid;
+                        $progress->userid = $userid;
+                        $progress->highestpercent = 0;
+                        $progress->highesttime = 0;
+                        $progress->iscompleted = 0;
+                        $progress->timecreated = $now;
+                        $progress->timemodified = $now;
+                        $progress->id = $DB->insert_record('videotrack_progress', $progress);
+                    }
+                } finally {
+                    $lock->release();
+                }
+            }
         } else if (
             (int)$progress->highestpercent === 0
             && (int)($progress->highesttime ?? 0) === 0
             && empty($progress->iscompleted)
         ) {
             // Refresh start timestamps for untouched baselines so stale 0% rows cannot be pre-aged.
-            $progress->timecreated = $now;
-            $progress->timemodified = $now;
-            $DB->update_record('videotrack_progress', $progress);
+            // The condition is repeated in the statement: a save of another tab may have stored
+            // progress since the read, and that row is no longer untouched.
+            $DB->execute(
+                'UPDATE {videotrack_progress}
+                    SET timecreated = :timecreated, timemodified = :timemodified
+                  WHERE id = :id AND highestpercent = 0 AND highesttime = 0 AND iscompleted = 0',
+                ['timecreated' => $now, 'timemodified' => $now, 'id' => $progress->id]
+            );
+            $progress = \mod_videotrack\local\progress_lock::read($videotrackid, $userid);
         }
     }
 

@@ -31,6 +31,7 @@ use core_external\external_function_parameters;
 use core_external\external_single_structure;
 use core_external\external_value;
 use invalid_parameter_exception;
+use mod_videotrack\local\progress_lock;
 use stdClass;
 
 defined('MOODLE_INTERNAL') || die();
@@ -115,12 +116,6 @@ class save_progress extends external_api {
         self::validate_context($context);
         require_capability('mod/videotrack:view', $context);
 
-        $now = time();
-        $progress = $DB->get_record('videotrack_progress', [
-            'videotrackid' => $videotrack->id,
-            'userid' => $USER->id,
-        ]);
-
         // 2. Server-side plausibility check against authoritative duration and prior progress (VTRK-SEC-001).
         $targetpercent = (int)$videotrack->targetpercent;
         $duration = isset($videotrack->manualtime) ? (int)$videotrack->manualtime : 0;
@@ -129,74 +124,95 @@ class save_progress extends external_api {
             $duration = videotrack_detect_local_video_duration($context->id);
         }
 
-        if (!self::is_progress_plausible($progress ?: null, $percent, $currenttime, $targetpercent, $duration, $now)) {
-            if (!$progress) {
-                $baseline = new stdClass();
-                $baseline->videotrackid = $videotrack->id;
-                $baseline->userid = $USER->id;
-                $baseline->highestpercent = 0;
-                $baseline->highesttime = 0;
-                $baseline->iscompleted = 0;
-                $baseline->timecreated = $now;
-                $baseline->timemodified = $now;
-                $DB->insert_record('videotrack_progress', $baseline);
-            }
-            return ['success' => false];
+        // 3. Read, decide and write under the learner's lock, from the row the previous holder committed.
+        $videotrackid = (int)$videotrack->id;
+        $userid = (int)$USER->id;
+        $lock = progress_lock::acquire($videotrackid, $userid, progress_lock::SAVE_TIMEOUT);
+        if (!$lock) {
+            return self::stored_answer(false, progress_lock::read($videotrackid, $userid) ?: null);
         }
+        try {
+            $now = time();
+            $progress = progress_lock::read($videotrackid, $userid);
 
-        $prevpercent = $progress ? (int)$progress->highestpercent : 0;
-        $prevtime = ($progress && isset($progress->highesttime)) ? (int)$progress->highesttime : 0;
+            if (!self::is_progress_plausible($progress ?: null, $percent, $currenttime, $targetpercent, $duration, $now)) {
+                if (!$progress) {
+                    $progress = new stdClass();
+                    $progress->videotrackid = $videotrackid;
+                    $progress->userid = $userid;
+                    $progress->highestpercent = 0;
+                    $progress->highesttime = 0;
+                    $progress->iscompleted = 0;
+                    $progress->timecreated = $now;
+                    $progress->timemodified = $now;
+                    $progress->id = $DB->insert_record('videotrack_progress', $progress);
+                }
+                return self::stored_answer(false, $progress);
+            }
 
-        if ($targetpercent > 0) {
-            if ($duration > 0) {
-                $validatedtime = self::compute_validated_playback_time(
-                    $progress ?: null,
-                    $currenttime,
-                    $now,
-                    $percent,
-                    $duration
-                );
-                $verifiedpercent = self::compute_percent_from_time($validatedtime, $duration);
-                $effectivepercent = max($prevpercent, $verifiedpercent);
-                $newtime = max($prevtime, $validatedtime);
+            $prevpercent = $progress ? (int)$progress->highestpercent : 0;
+            $prevtime = ($progress && isset($progress->highesttime)) ? (int)$progress->highesttime : 0;
+
+            if ($targetpercent > 0) {
+                if ($duration > 0) {
+                    $validatedtime = self::compute_validated_playback_time(
+                        $progress ?: null,
+                        $currenttime,
+                        $now,
+                        $percent,
+                        $duration
+                    );
+                    $verifiedpercent = self::compute_percent_from_time($validatedtime, $duration);
+                    $effectivepercent = max($prevpercent, $verifiedpercent);
+                    $newtime = max($prevtime, $validatedtime);
+                } else {
+                    $effectivepercent = $prevpercent;
+                    $newtime = $prevtime;
+                }
             } else {
-                $effectivepercent = $prevpercent;
-                $newtime = $prevtime;
+                $effectivepercent = max($prevpercent, $percent);
+                $newtime = max($prevtime, $currenttime);
             }
-        } else {
-            $effectivepercent = max($prevpercent, $percent);
-            $newtime = max($prevtime, $currenttime);
-        }
 
-        $completed = ($targetpercent <= 0 || ($duration > 0 && $effectivepercent >= $targetpercent)) ? 1 : 0;
+            $completed = ($targetpercent <= 0 || ($duration > 0 && $effectivepercent >= $targetpercent)) ? 1 : 0;
 
-        if ($progress) {
-            $haschanges = ($effectivepercent > $prevpercent)
-                || ($newtime > $prevtime)
-                || ($completed && empty($progress->iscompleted));
+            if ($progress) {
+                $haschanges = ($effectivepercent > $prevpercent)
+                    || ($newtime > $prevtime)
+                    || ($completed && empty($progress->iscompleted));
 
-            if ($haschanges) {
+                if ($haschanges) {
+                    // Only the columns this save decides: a completion is never written back to 0.
+                    $update = new stdClass();
+                    $update->id = $progress->id;
+                    $update->highestpercent = $effectivepercent;
+                    $update->highesttime = $newtime;
+                    if ($completed) {
+                        $update->iscompleted = 1;
+                    }
+                    $update->timemodified = $now;
+                    $DB->update_record('videotrack_progress', $update);
+                    foreach ((array)$update as $field => $value) {
+                        $progress->$field = $value;
+                    }
+                }
+            } else {
+                $progress = new stdClass();
+                $progress->videotrackid = $videotrackid;
+                $progress->userid = $userid;
                 $progress->highestpercent = $effectivepercent;
                 $progress->highesttime = $newtime;
-                if ($completed) {
-                    $progress->iscompleted = 1;
-                }
+                $progress->iscompleted = $completed;
+                $progress->timecreated = $now;
                 $progress->timemodified = $now;
-                $DB->update_record('videotrack_progress', $progress);
+                $progress->id = $DB->insert_record('videotrack_progress', $progress);
             }
-        } else {
-            $progress = new stdClass();
-            $progress->videotrackid = $videotrack->id;
-            $progress->userid = $USER->id;
-            $progress->highestpercent = $effectivepercent;
-            $progress->highesttime = $newtime;
-            $progress->iscompleted = $completed;
-            $progress->timecreated = $now;
-            $progress->timemodified = $now;
-            $DB->insert_record('videotrack_progress', $progress);
+        } finally {
+            $lock->release();
         }
 
-        // Update Moodle completion when target is reached.
+        // Update Moodle completion when target is reached. Core reads the row again
+        // (custom_completion::get_state()), so this runs after the write and outside the lock.
         if (!empty($progress->iscompleted)) {
             $course = get_course($cm->course);
             require_once($CFG->libdir . '/completionlib.php');
@@ -207,7 +223,26 @@ class save_progress extends external_api {
             }
         }
 
-        return ['success' => true];
+        return self::stored_answer(true, $progress);
+    }
+
+    /**
+     * The answer: whether this request was stored, and what the learner's row holds now.
+     *
+     * The page takes these values as what is saved, so a later save is measured against the row and
+     * not against what the page believed it sent.
+     *
+     * @param bool $success Whether the request was stored.
+     * @param stdClass|null $progress The learner's row, or null when there is none.
+     * @return array
+     */
+    private static function stored_answer(bool $success, ?stdClass $progress): array {
+        return [
+            'success' => $success,
+            'percent' => $progress ? (int)$progress->highestpercent : 0,
+            'time' => $progress ? (int)$progress->highesttime : 0,
+            'completed' => $progress ? !empty($progress->iscompleted) : false,
+        ];
     }
 
     /**
@@ -383,6 +418,9 @@ class save_progress extends external_api {
     public static function execute_returns() {
         return new external_single_structure([
             'success' => new external_value(PARAM_BOOL, 'True if successful.'),
+            'percent' => new external_value(PARAM_INT, 'The highest percentage stored for the user.'),
+            'time' => new external_value(PARAM_INT, 'The highest playback time in seconds stored for the user.'),
+            'completed' => new external_value(PARAM_BOOL, 'Whether the stored progress meets the activity target.'),
         ]);
     }
 }
