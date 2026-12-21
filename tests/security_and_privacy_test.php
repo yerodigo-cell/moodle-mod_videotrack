@@ -18,10 +18,10 @@
  * Security and privacy regression tests for mod_videotrack.
  *
  * Covers:
- * - GHSA-5f2h-pr35-63gr / VTRK-SEC-001 (progress range and per-increment plausibility checks)
+ * - GHSA-737q-wff7-99cp / GHSA-5f2h-pr35-63gr / VTRK-SEC-001 (chained per-segment playback tokens and plausibility checks)
  * - GHSA-99jq-26fw-j9jf / VTRK-SEC-003 (strict Google Drive HTTPS host check and no load completion)
  * - mod_videotrack/VTRK-SEC-002 (strict HeyGen HTTPS host allowlist)
- * - mod_videotrack/VTRK-PRIV-001 (Privacy API and activity deletion coverage for reactions)
+ * - mod_videotrack/VTRK-PRIV-001 & VTRK-PRIV-002 (Privacy API tables, external media link, and external media consent gate)
  *
  * @package    mod_videotrack
  * @category   test
@@ -32,6 +32,9 @@
 namespace mod_videotrack;
 
 use core_privacy\local\metadata\collection;
+use core_privacy\local\metadata\types\database_table;
+use core_privacy\local\metadata\types\external_location;
+use core_privacy\local\metadata\types\user_preference;
 use core_privacy\local\request\approved_contextlist;
 use core_privacy\local\request\approved_userlist;
 use core_privacy\local\request\userlist;
@@ -39,9 +42,13 @@ use core_privacy\local\request\writer;
 use core_privacy\tests\provider_testcase;
 use invalid_parameter_exception;
 use mod_videotrack\external\get_reactions;
+use mod_videotrack\external\issue_playback_token;
+use mod_videotrack\external\resolve_heygen_metadata;
+use mod_videotrack\external\save_external_consent;
 use mod_videotrack\external\save_progress;
 use mod_videotrack\external\save_reaction;
 use mod_videotrack\privacy\provider;
+use required_capability_exception;
 
 defined('MOODLE_INTERNAL') || die();
 
@@ -52,6 +59,9 @@ require_once($CFG->dirroot . '/mod/videotrack/lib.php');
  * Security and privacy tests for mod_videotrack.
  *
  * @covers \mod_videotrack\external\get_reactions
+ * @covers \mod_videotrack\external\issue_playback_token
+ * @covers \mod_videotrack\external\resolve_heygen_metadata
+ * @covers \mod_videotrack\external\save_external_consent
  * @covers \mod_videotrack\external\save_progress
  * @covers \mod_videotrack\external\save_reaction
  * @covers \mod_videotrack\privacy\provider
@@ -113,6 +123,100 @@ final class security_and_privacy_test extends provider_testcase {
 
         [$record, $cm] = $this->create_videotrack_in_course($course, $options);
         return [$course, $student, $record, $cm];
+    }
+
+    /**
+     * Shifts stored progress and playback session timestamps backward to simulate real elapsed wall-clock playback.
+     *
+     * @param int $videotrackid Activity ID.
+     * @param int $userid User ID.
+     * @param string $sessionkey Session key.
+     * @param int $seconds Elapsed wall-clock seconds to simulate.
+     */
+    private function simulate_elapsed_playback_seconds(
+        int $videotrackid,
+        int $userid,
+        string $sessionkey,
+        int $seconds
+    ): void {
+        global $DB;
+
+        $progress = $DB->get_record('videotrack_progress', [
+            'videotrackid' => $videotrackid,
+            'userid' => $userid,
+        ]);
+        if ($progress) {
+            $progress->timecreated -= $seconds;
+            $progress->timemodified -= $seconds;
+            $DB->update_record('videotrack_progress', $progress);
+        }
+
+        $session = $DB->get_record('videotrack_sessions', [
+            'sessionkey' => $sessionkey,
+            'videotrackid' => $videotrackid,
+            'userid' => $userid,
+        ]);
+        if ($session) {
+            $session->timecreated -= $seconds;
+            $session->timemodified -= $seconds;
+            if ((int)$session->clockanchortime > 0) {
+                $session->clockanchortime -= $seconds;
+            }
+            if ((int)$session->lasttokenat > 0) {
+                $session->lasttokenat -= $seconds;
+            }
+            $DB->update_record('videotrack_sessions', $session);
+        }
+    }
+
+    /**
+     * Simulates an active player stepping sequentially through 1.0x segment tokens up to $targettime.
+     *
+     * @param int $cmid Course module ID.
+     * @param int $videotrackid Activity ID.
+     * @param int $userid User ID.
+     * @param string $sessionkey View session key.
+     * @param string $token Current active token (or empty string on first segment).
+     * @param int $currentpos Current simulated player position in seconds.
+     * @param int $targettime Target playback position in seconds to play through at 1.0x.
+     * @return string Latest short-lived segment token covering $targettime.
+     */
+    private function play_segments_to_position(
+        int $cmid,
+        int $videotrackid,
+        int $userid,
+        string $sessionkey,
+        string $token,
+        int $currentpos,
+        int $targettime
+    ): string {
+        global $DB;
+
+        if ($token === '') {
+            $first = issue_playback_token::execute($cmid, $sessionkey, '', $currentpos);
+            $this->assertTrue($first['success']);
+            $token = $first['playbacktoken'];
+        }
+
+        while (true) {
+            $session = $DB->get_record('videotrack_sessions', ['sessionkey' => $sessionkey], '*', MUST_EXIST);
+            $grantpos = (int)$session->grantposition;
+            if ($targettime <= $grantpos) {
+                $delta = max(0, $targettime - $currentpos);
+                if ($delta > 0) {
+                    $this->simulate_elapsed_playback_seconds($videotrackid, $userid, $sessionkey, $delta);
+                }
+                return $token;
+            }
+
+            $step = max(1, $grantpos - $currentpos);
+            $this->simulate_elapsed_playback_seconds($videotrackid, $userid, $sessionkey, $step);
+            $currentpos = $grantpos;
+
+            $next = issue_playback_token::execute($cmid, $sessionkey, $token, $currentpos);
+            $this->assertTrue($next['success']);
+            $token = $next['playbacktoken'];
+        }
     }
 
     /**
@@ -257,34 +361,39 @@ final class security_and_privacy_test extends provider_testcase {
     public function test_save_progress_rejects_rapid_burst_and_derives_percent_from_manualtime(): void {
         global $DB;
 
-        [, $student, $videotrack, $cm] = $this->setup_activity([
+        [$course, $student, $videotrack, $cm] = $this->setup_activity([
             'targetpercent' => 80,
             'manualtime' => 600,
         ]);
+        $context = \context_module::instance($cm->id);
         $this->setUser($student);
 
-        // Initialize baseline at 0% / 0s.
-        $initres = save_progress::execute($cm->id, 0, 0);
-        $this->assertTrue($initres['success']);
+        $progress = videotrack_handle_view_progress($videotrack, $course, $cm, (int)$student->id, false);
+        $sessionkey = videotrack_create_playback_session($videotrack, $context, (int)$student->id, $progress);
+        $tok1 = issue_playback_token::execute($cm->id, $sessionkey, '', 0);
+        $this->assertTrue($tok1['success']);
 
-        // Immediate same-second report (elapsed < 1s) must be rejected.
-        $burstres = save_progress::execute($cm->id, 5, 30);
+        // Immediate same-second report (elapsed < 1s) must be rejected even with a valid token.
+        $burstres = save_progress::execute($cm->id, 5, 10, $tok1['playbacktoken']);
         $this->assertFalse($burstres['success']);
 
-        $progress = $DB->get_record('videotrack_progress', [
-            'videotrackid' => $videotrack->id,
-            'userid' => $student->id,
-        ], '*', MUST_EXIST);
-        $progress->timecreated -= 60;
-        $progress->timemodified -= 60;
-        $DB->update_record('videotrack_progress', $progress);
+        // Advance through sequential 15s segments up to 60s at 1.0x real playback speed.
+        $tok60 = $this->play_segments_to_position(
+            $cm->id,
+            (int)$videotrack->id,
+            (int)$student->id,
+            $sessionkey,
+            $tok1['playbacktoken'],
+            0,
+            60
+        );
 
         // Claiming 80% when currenttime=60s (10% of 600s) must be rejected.
-        $inflatedres = save_progress::execute($cm->id, 80, 60);
+        $inflatedres = save_progress::execute($cm->id, 80, 60, $tok60);
         $this->assertFalse($inflatedres['success']);
 
         // Slightly rounded client percent (15% vs 10% derived) stores the server-derived 10%.
-        $validres = save_progress::execute($cm->id, 15, 60);
+        $validres = save_progress::execute($cm->id, 15, 60, $tok60);
         $this->assertTrue($validres['success']);
 
         $updated = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
@@ -294,7 +403,7 @@ final class security_and_privacy_test extends provider_testcase {
     }
 
     /**
-     * VTRK-SEC-001: Normal incremental playback sequence completes the activity when duration is configured.
+     * VTRK-SEC-001: Normal incremental playback sequence with chained segment tokens completes the activity.
      */
     public function test_save_progress_incremental_playback_completes_activity(): void {
         global $DB;
@@ -303,32 +412,36 @@ final class security_and_privacy_test extends provider_testcase {
             'targetpercent' => 80,
             'manualtime' => 20,
         ]);
+        $context = \context_module::instance($cm->id);
         $this->setUser($student);
 
-        // Initialize baseline at 0% / 0s and simulate 10 seconds elapsed.
-        $initres = save_progress::execute($cm->id, 0, 0);
-        $this->assertTrue($initres['success']);
+        $progress = videotrack_handle_view_progress($videotrack, $course, $cm, (int)$student->id, false);
+        $sessionkey = videotrack_create_playback_session($videotrack, $context, (int)$student->id, $progress);
 
-        $progress = $DB->get_record('videotrack_progress', [
-            'videotrackid' => $videotrack->id,
-            'userid' => $student->id,
-        ], '*', MUST_EXIST);
-        $progress->timecreated -= 10;
-        $progress->timemodified -= 10;
-        $DB->update_record('videotrack_progress', $progress);
-
-        // Step 1: 40% watched (8s on a 20s video).
-        $res1 = save_progress::execute($cm->id, 40, 8);
+        // Step 1: 40% watched (8s on a 20s video) via sequential segment tokens.
+        $tok8 = $this->play_segments_to_position(
+            $cm->id,
+            (int)$videotrack->id,
+            (int)$student->id,
+            $sessionkey,
+            '',
+            0,
+            8
+        );
+        $res1 = save_progress::execute($cm->id, 40, 8, $tok8);
         $this->assertTrue($res1['success']);
 
-        // Simulate 10 more seconds of wall-clock time before the next report.
-        $progress = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
-        $progress->timecreated -= 10;
-        $progress->timemodified -= 10;
-        $DB->update_record('videotrack_progress', $progress);
-
-        // Step 2: 80% watched (16s on a 20s video after 20s total elapsed).
-        $res2 = save_progress::execute($cm->id, 80, 16);
+        // Step 2: 80% watched (16s on a 20s video) via sequential segment tokens.
+        $tok16 = $this->play_segments_to_position(
+            $cm->id,
+            (int)$videotrack->id,
+            (int)$student->id,
+            $sessionkey,
+            $tok8,
+            8,
+            16
+        );
+        $res2 = save_progress::execute($cm->id, 80, 16, $tok16);
         $this->assertTrue($res2['success']);
 
         $updated = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
@@ -338,6 +451,85 @@ final class security_and_privacy_test extends provider_testcase {
         $completion = new \completion_info($course);
         $compdata = $completion->get_data($cm, false, $student->id);
         $this->assertEquals(COMPLETION_COMPLETE, (int)$compdata->completionstate);
+    }
+
+    /**
+     * GHSA-737q-wff7-99cp / VTRK-SEC-001: Rejects headless 1.4x clock reports on an activity with known duration without player.
+     */
+    public function test_save_progress_rejects_headless_1_4x_clock_reports_with_known_duration(): void {
+        global $DB;
+
+        [$course, $student, $videotrack, $cm] = $this->setup_activity([
+            'targetpercent' => 80,
+            'manualtime' => 30,
+        ]);
+        $context = \context_module::instance($cm->id);
+        $this->setUser($student);
+        $completion = new \completion_info($course);
+
+        // 1. Direct 1.4x wall-clock pacing over 20 seconds on a 30s video WITHOUT player tokens must be rejected at every step.
+        $initres = save_progress::execute($cm->id, 0, 0);
+        $this->assertTrue($initres['success']);
+
+        // Advance at 1.4x clock speed: +5s -> 7s (23%), +5s -> 14s (46%), +5s -> 21s (70%), +5s -> 28s (93%/100%).
+        foreach ([[7, 23, 5], [14, 46, 5], [21, 70, 5], [28, 93, 5]] as [$sec, $pct, $wait]) {
+            $progress = $DB->get_record('videotrack_progress', [
+                'videotrackid' => $videotrack->id,
+                'userid' => $student->id,
+            ], '*', MUST_EXIST);
+            $progress->timecreated -= $wait;
+            $progress->timemodified -= $wait;
+            $DB->update_record('videotrack_progress', $progress);
+
+            $res = save_progress::execute($cm->id, $pct, $sec);
+            $this->assertFalse($res['success']);
+        }
+
+        // 2. Even 1.0x wall-clock pacing over a full 30 seconds WITHOUT player tokens must also stay at 0% and incomplete.
+        foreach ([[10, 33, 10], [20, 66, 10], [30, 100, 10]] as [$sec, $pct, $wait]) {
+            $progress = $DB->get_record('videotrack_progress', [
+                'videotrackid' => $videotrack->id,
+                'userid' => $student->id,
+            ], '*', MUST_EXIST);
+            $progress->timecreated -= $wait;
+            $progress->timemodified -= $wait;
+            $DB->update_record('videotrack_progress', $progress);
+
+            $res = save_progress::execute($cm->id, $pct, $sec);
+            $this->assertFalse($res['success']);
+        }
+
+        $afterheadless = $DB->get_record('videotrack_progress', [
+            'videotrackid' => $videotrack->id,
+            'userid' => $student->id,
+        ], '*', MUST_EXIST);
+        $this->assertEquals(0, (int)$afterheadless->highestpercent);
+        $this->assertEquals(0, (int)$afterheadless->highesttime);
+        $this->assertEquals(0, (int)$afterheadless->iscompleted);
+        $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cm, false, $student->id)->completionstate);
+
+        // 3. Even if view.php initialized a sessionkey, attempting to chain tokens / report at 1.4x (20s for 28s) is rejected.
+        $sessionkey = videotrack_create_playback_session($videotrack, $context, (int)$student->id, $afterheadless);
+        $grant = issue_playback_token::execute($cm->id, $sessionkey, '', 0);
+        $this->assertTrue($grant['success']);
+        $curtoken = $grant['playbacktoken'];
+
+        // Try to step 5 segments of 5s each waiting only 3s per segment (~1.67x) or 20s total (~1.4x to 28s).
+        $chainedall = true;
+        for ($i = 0; $i < 5; $i++) {
+            $this->simulate_elapsed_playback_seconds((int)$videotrack->id, (int)$student->id, $sessionkey, 3);
+            $next = issue_playback_token::execute($cm->id, $sessionkey, $curtoken, ($i + 1) * 5);
+            if (!$next['success']) {
+                $chainedall = false;
+                break;
+            }
+            $curtoken = $next['playbacktoken'];
+        }
+        $this->assertFalse($chainedall);
+
+        $fastsave = save_progress::execute($cm->id, 93, 28, $curtoken);
+        $this->assertFalse($fastsave['success']);
+        $this->assertEquals(COMPLETION_INCOMPLETE, (int)$completion->get_data($cm, false, $student->id)->completionstate);
     }
 
     /**
@@ -468,8 +660,9 @@ final class security_and_privacy_test extends provider_testcase {
             'targetpercent' => 80,
             'manualtime' => 53,
         ]);
+        $ctxd = \context_module::instance($cmd->id);
         $now = time();
-        $DB->insert_record('videotrack_progress', (object)[
+        $legacyrow = (object)[
             'videotrackid' => $vtd->id,
             'userid' => $student->id,
             'highestpercent' => 30,
@@ -477,20 +670,28 @@ final class security_and_privacy_test extends provider_testcase {
             'iscompleted' => 0,
             'timecreated' => $now - 30,
             'timemodified' => $now - 10,
-        ]);
+        ];
+        $legacyrow->id = $DB->insert_record('videotrack_progress', $legacyrow);
 
-        foreach ([[35, 19, 4], [39, 21, 2], [43, 23, 2], [58, 31, 8], [81, 43, 12]] as [$pct, $sec, $wait]) {
-            $progd = $DB->get_record('videotrack_progress', [
-                'videotrackid' => $vtd->id,
-                'userid' => $student->id,
-            ], '*', MUST_EXIST);
-            $progd->timecreated -= $wait;
-            $progd->timemodified -= $wait;
-            $DB->update_record('videotrack_progress', $progd);
+        $sessionkeyd = videotrack_create_playback_session($vtd, $ctxd, (int)$student->id, $legacyrow);
+        $tokd = '';
+        $curposd = 15;
 
-            $res = save_progress::execute($cmd->id, $pct, $sec);
+        foreach ([[35, 19], [39, 21], [43, 23], [58, 31], [81, 43]] as [$pct, $sec]) {
+            $tokd = $this->play_segments_to_position(
+                $cmd->id,
+                (int)$vtd->id,
+                (int)$student->id,
+                $sessionkeyd,
+                $tokd,
+                $curposd,
+                $sec
+            );
+            $curposd = $sec;
+
+            $res = save_progress::execute($cmd->id, $pct, $sec, $tokd);
             $this->assertTrue($res['success']);
-            $saved = $DB->get_record('videotrack_progress', ['id' => $progd->id], '*', MUST_EXIST);
+            $saved = $DB->get_record('videotrack_progress', ['id' => $legacyrow->id], '*', MUST_EXIST);
             $this->assertEquals($pct, (int)$saved->highestpercent);
         }
 
@@ -637,6 +838,105 @@ final class security_and_privacy_test extends provider_testcase {
             ->willReturn('<html><body>"https://resource2.heygen.ai.attacker.example/x.mp4"</body></html>');
 
         $this->assertSame($validurl, videotrack_extract_heygen_url($validurl, $mocklookalike));
+    }
+
+    /**
+     * HeyGen SSR rejects obfuscated files2 URLs, extracts clean resource2 transcode MP4 + duration, and self-heals rows.
+     */
+    public function test_heygen_ssr_clean_resource2_transcode_duration_extraction_and_self_healing(): void {
+        global $DB;
+
+        $videoid = 'c0d7cb5c2b6a4d1bb6346fc96bc30351';
+        $versiondir = 'vfddebec69b15488ca686acc02328db4c';
+        $shareurl = 'https://app.heygen.com/videos/experiences-present-perfect-review-' . $videoid;
+        $canonicalurl = 'https://app.heygen.com/videos/' . $videoid;
+        $expectedcleanmp4 = 'https://resource2.heygen.ai/video/transcode/'
+            . $videoid . '/' . $versiondir . '/1920x1080_caption.mp4';
+
+        $this->assertSame($videoid, videotrack_extract_heygen_video_id($shareurl));
+        $this->assertSame($videoid, videotrack_extract_heygen_video_id($canonicalurl));
+        $this->assertSame($videoid, videotrack_extract_heygen_video_id('https://app.heygen.com/embeds/' . $videoid));
+        $this->assertSame($videoid, videotrack_extract_heygen_video_id($expectedcleanmp4));
+        $this->assertSame(76, videotrack_parse_iso8601_duration('PT1M16S'));
+        $this->assertSame(3723, videotrack_parse_iso8601_duration('PT1H2M3.9S'));
+        $this->assertSame(0, videotrack_parse_iso8601_duration('PT'));
+
+        $obfuscatedfiles2 = 'https://files2.heygen.ai/aws_pacific/avatar_tmp/3163830fef4b40d8b3f8eb7269a0dc18/'
+            . $versiondir . '/' . $videoid
+            . '.mp4?response-content-disposition=attachment%3B+filename%2A%3DUTF-8%27%27Experiences.mp4%3B'
+            . '&Expires=1798502400&Signature=Obfuscated403Sig__&Key-Pair-Id=K3H8X2ML80PLF9';
+        $signedcaption1080 = $expectedcleanmp4
+            . '?response-content-disposition=attachment%3B+filename%2A%3DUTF-8%27%27Experiences_1080p_caption.mp4%3B'
+            . '\\u0026Expires=1798416000\\u0026Signature=ValidSig1080__\\u0026Key-Pair-Id=K3H8X2ML80PLF9';
+        $signednocap720 = 'https://resource2.heygen.ai/video/transcode/'
+            . $videoid . '/' . $versiondir . '/1280x720_nocap.mp4?Expires=1798416000\\u0026Signature=Sig720__';
+
+        $ssrhtml = '<!doctype html><html><head>'
+            . '<script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject",'
+            . '"name":"Experiences: Present Perfect Review","duration":"PT1M16S",'
+            . '"url":"' . $canonicalurl . '"}</script></head><body>'
+            . '<script>window.__reactRouterContext.streamController.enqueue("['
+            . '\\"videos-obfuscate-signed-url\\",\\"video_url\\",\\"'
+            . str_replace('&', '\\u0026', $obfuscatedfiles2) . '\\",'
+            . '\\"video_url_caption\\",\\"' . $signedcaption1080 . '\\",'
+            . '\\"720p\\",\\"' . $signednocap720 . '\\"]");</script></body></html>';
+
+        $mockcurl = $this->createMock(\curl::class);
+        $mockcurl->expects($this->once())
+            ->method('get')
+            ->with($shareurl)
+            ->willReturn($ssrhtml);
+
+        $meta = videotrack_extract_heygen_metadata($shareurl, $mockcurl);
+        $this->assertSame($expectedcleanmp4, $meta['mp4url']);
+        $this->assertSame(76, $meta['duration']);
+        $this->assertTrue(videotrack_is_heygen_cdn_url($expectedcleanmp4));
+        $this->assertFalse(videotrack_is_heygen_cdn_url($obfuscatedfiles2));
+        $this->assertTrue(videotrack_is_obfuscated_heygen_files_url($obfuscatedfiles2));
+        $this->assertSame($videoid, videotrack_extract_heygen_video_id($obfuscatedfiles2));
+        $this->assertSame($expectedcleanmp4, videotrack_validate_preview_video_url($expectedcleanmp4));
+        $this->assertFalse(videotrack_is_heygen_cdn_url('https://resource2.heygen.ai.attacker.example/' . $videoid . '.mp4'));
+
+        // Activity previously saved with an obfuscated files2.heygen.ai URL self-heals to clean resource2.heygen.ai MP4.
+        [$course, $student, $videotrack, $cm] = $this->setup_activity([
+            'videourl' => $obfuscatedfiles2,
+            'manualtime' => 0,
+        ]);
+        $coursecontext = \context_course::instance($course->id);
+        $modulecontext = \context_module::instance($cm->id);
+        $teacher = $this->getDataGenerator()->create_and_enrol($course, 'editingteacher');
+
+        $healcurl = $this->createMock(\curl::class);
+        $healcurl->expects($this->once())
+            ->method('get')
+            ->with($canonicalurl)
+            ->willReturn($ssrhtml);
+
+        $healedurl = videotrack_ensure_fresh_heygen_url($videotrack, $healcurl);
+        $this->assertSame($expectedcleanmp4, $healedurl);
+        $reloaded = $DB->get_record('videotrack', ['id' => $videotrack->id], '*', MUST_EXIST);
+        $this->assertSame($expectedcleanmp4, $reloaded->videourl);
+        $this->assertSame(76, (int)$reloaded->manualtime);
+
+        // Once healed to the permanent clean resource2.heygen.ai MP4, subsequent loads make zero network requests.
+        $nevercurl = $this->createMock(\curl::class);
+        $nevercurl->expects($this->never())->method('get');
+        $this->assertSame($expectedcleanmp4, videotrack_ensure_fresh_heygen_url($reloaded, $nevercurl, 1999999999));
+
+        // Students cannot invoke mod_videotrack_resolve_heygen_metadata; teachers can, and non-HeyGen hosts are ignored.
+        $this->setUser($student);
+        try {
+            resolve_heygen_metadata::execute($coursecontext->id, $shareurl);
+            $this->fail('Expected required_capability_exception for student calling resolve_heygen_metadata.');
+        } catch (required_capability_exception $e) {
+            $this->assertNotEmpty($e->getMessage());
+        }
+
+        $this->setUser($teacher);
+        $nonheygen = resolve_heygen_metadata::execute($modulecontext->id, 'https://cdn.example.com/video.mp4');
+        $this->assertFalse($nonheygen['resolved']);
+        $this->assertSame(0, $nonheygen['duration']);
+        $this->assertSame('', $nonheygen['mp4url']);
     }
 
     /**
@@ -931,17 +1231,27 @@ final class security_and_privacy_test extends provider_testcase {
 
         $this->assertSame(15, videotrack_detect_local_video_duration($context->id));
 
-        // Legitimate 15s clip watched to 12s (80%) completes even though manualtime=0 (< 60s).
-        $this->assertTrue(save_progress::execute($cm->id, 0, 0)['success']);
-        $progress = $DB->get_record('videotrack_progress', [
-            'videotrackid' => $videotrack->id,
-            'userid' => $student->id,
-        ], '*', MUST_EXIST);
-        $progress->timecreated -= 12;
-        $progress->timemodified -= 12;
-        $DB->update_record('videotrack_progress', $progress);
+        $progress = videotrack_handle_view_progress($videotrack, $course, $cm, (int)$student->id, false);
+        $sessionkey = videotrack_create_playback_session($videotrack, $context, (int)$student->id, $progress);
 
-        $res = save_progress::execute($cm->id, 80, 12);
+        // Before pluginfile.php delivers the local video stream, token issuance must be rejected.
+        $nostream = issue_playback_token::execute($cm->id, $sessionkey, '', 0);
+        $this->assertFalse($nostream['success']);
+
+        // Simulate pluginfile.php serving the uploaded MP4 stream to the student.
+        videotrack_record_local_video_stream((int)$videotrack->id, (int)$student->id);
+
+        // Legitimate 15s clip watched to 12s (80%) via segment tokens completes even though manualtime=0 (< 60s).
+        $tok12 = $this->play_segments_to_position(
+            $cm->id,
+            (int)$videotrack->id,
+            (int)$student->id,
+            $sessionkey,
+            '',
+            0,
+            12
+        );
+        $res = save_progress::execute($cm->id, 80, 12, $tok12);
         $this->assertTrue($res['success']);
 
         $completion = new \completion_info($course);
@@ -1113,24 +1423,33 @@ final class security_and_privacy_test extends provider_testcase {
 
         $this->assertSame(20, videotrack_detect_local_video_duration($context->id));
 
-        $this->assertTrue(save_progress::execute($cm->id, 0, 0)['success']);
-        $progress = $DB->get_record('videotrack_progress', [
-            'videotrackid' => $videotrack->id,
-            'userid' => $student->id,
-        ], '*', MUST_EXIST);
+        $progress = videotrack_handle_view_progress($videotrack, $course, $cm, (int)$student->id, false);
+        $sessionkey = videotrack_create_playback_session($videotrack, $context, (int)$student->id, $progress);
+        videotrack_record_local_video_stream((int)$videotrack->id, (int)$student->id);
 
         // Inflated 80% claim at 4s on a 20s WebM file must be rejected.
-        $progress->timecreated -= 4;
-        $progress->timemodified -= 4;
-        $DB->update_record('videotrack_progress', $progress);
-        $this->assertFalse(save_progress::execute($cm->id, 80, 4)['success']);
+        $tok4 = $this->play_segments_to_position(
+            $cm->id,
+            (int)$videotrack->id,
+            (int)$student->id,
+            $sessionkey,
+            '',
+            0,
+            4
+        );
+        $this->assertFalse(save_progress::execute($cm->id, 80, 4, $tok4)['success']);
 
-        // Legitimate 80% at 16s after 16s elapsed completes the activity.
-        $progress = $DB->get_record('videotrack_progress', ['id' => $progress->id], '*', MUST_EXIST);
-        $progress->timecreated -= 12;
-        $progress->timemodified -= 12;
-        $DB->update_record('videotrack_progress', $progress);
-        $this->assertTrue(save_progress::execute($cm->id, 80, 16)['success']);
+        // Legitimate 80% at 16s after 16s elapsed via sequential segment tokens completes the activity.
+        $tok16 = $this->play_segments_to_position(
+            $cm->id,
+            (int)$videotrack->id,
+            (int)$student->id,
+            $sessionkey,
+            $tok4,
+            4,
+            16
+        );
+        $this->assertTrue(save_progress::execute($cm->id, 80, 16, $tok16)['success']);
 
         $completion = new \completion_info($course);
         $this->assertEquals(COMPLETION_COMPLETE, (int)$completion->get_data($cm, false, $student->id)->completionstate);
@@ -1263,5 +1582,315 @@ final class security_and_privacy_test extends provider_testcase {
         $this->assertCount(1, $events);
         $this->assertInstanceOf(\mod_videotrack\event\course_module_instance_list_viewed::class, $events[0]);
         $this->assertEquals($coursecontext->id, $events[0]->contextid);
+    }
+
+    /**
+     * VTRK-PRIV-002 (Issue #12): Privacy API declares external providers & sessions, and player gates external media URLs.
+     */
+    public function test_privacy_provider_declares_external_media_and_template_gates_external_urls(): void {
+        global $DB, $OUTPUT, $PAGE;
+
+        [, $student, $videotrack, $cm] = $this->setup_activity([
+            'videourl' => 'https://cdn.example.com/lecture.mp4',
+        ]);
+        $context = \context_module::instance($cm->id);
+        $this->setUser($student);
+
+        // 1. Metadata includes videotrack_sessions table, external_video_provider link, and external_consent user preference.
+        $collection = provider::get_metadata(new collection('mod_videotrack'));
+        $tablenames = [];
+        $externallinks = [];
+        $preferences = [];
+        foreach ($collection->get_collection() as $item) {
+            if ($item instanceof database_table) {
+                $tablenames[] = $item->get_name();
+            } else if ($item instanceof external_location) {
+                $externallinks[] = $item->get_name();
+            } else if ($item instanceof user_preference) {
+                $preferences[] = $item->get_name();
+            }
+        }
+        $this->assertContains('videotrack_sessions', $tablenames);
+        $this->assertContains('external_video_provider', $externallinks);
+        $this->assertContains('mod_videotrack_external_consent', $preferences);
+        $this->assertEquals(
+            1,
+            (int)$DB->get_field('videotrack', 'externalnotice', ['id' => $videotrack->id], MUST_EXIST)
+        );
+
+        // Per-provider student consent preference is isolated by host and exported via Privacy API.
+        $this->assertFalse(videotrack_has_external_media_consent((int)$student->id, 'cdn.example.com'));
+        $consentres = save_external_consent::execute($cm->id);
+        $this->assertTrue($consentres['success']);
+        $this->assertTrue(videotrack_has_external_media_consent((int)$student->id, 'cdn.example.com'));
+        $this->assertFalse(videotrack_has_external_media_consent((int)$student->id, 'youtube.com'));
+        provider::export_user_preferences((int)$student->id);
+        $exportedprefs = writer::with_context(\context_system::instance())->get_user_preferences('mod_videotrack');
+        $this->assertObjectHasProperty('mod_videotrack_external_consent', $exportedprefs);
+        $this->assertSame('cdn.example.com', $exportedprefs->mod_videotrack_external_consent->value);
+
+        // 2. Session records are discovered, exported without token hashes, and deleted by Privacy API & delete_instance.
+        videotrack_create_playback_session($videotrack, $context, (int)$student->id);
+        $this->assertEquals(1, $DB->count_records('videotrack_sessions', [
+            'videotrackid' => $videotrack->id,
+            'userid' => $student->id,
+        ]));
+
+        $contextlist = provider::get_contexts_for_userid((int)$student->id);
+        $this->assertContainsEquals($context->id, $contextlist->get_contextids());
+
+        $userlist = new userlist($context, 'mod_videotrack');
+        provider::get_users_in_context($userlist);
+        $this->assertContainsEquals($student->id, $userlist->get_userids());
+
+        $approved = new approved_contextlist($student, 'mod_videotrack', [$context->id]);
+        provider::export_user_data($approved);
+        $exported = writer::with_context($context)->get_data([get_string('privacy:sessions', 'mod_videotrack')]);
+        $this->assertNotEmpty($exported->sessions);
+        $this->assertObjectNotHasProperty('sessionkey', $exported->sessions[0]);
+        $this->assertObjectNotHasProperty('activegrant', $exported->sessions[0]);
+
+        provider::delete_data_for_user($approved);
+        $this->assertEquals(0, $DB->count_records('videotrack_sessions', ['videotrackid' => $videotrack->id]));
+
+        // 3. Course card thumbnail helper uses local Moodle preview.php proxy rather than connecting browsers to third-party CDN.
+        $extthumb = videotrack_resolve_subtile_thumb($videotrack, (int)$cm->id);
+        $this->assertSame('video', $extthumb['thumbtype']);
+        $this->assertStringContainsString('/mod/videotrack/preview.php?id=' . $cm->id, $extthumb['thumburl']);
+        $this->assertStringNotContainsString('cdn.example.com', $extthumb['thumburl']);
+
+        // 4. Player template renders external consent gate and defers external URLs into data-external-src.
+        $PAGE = new \moodle_page();
+        $PAGE->set_url('/mod/videotrack/view.php', ['id' => $cm->id]);
+        $PAGE->set_context($context);
+        $exturl = 'https://cdn.example.com/lecture.mp4';
+        $providerlabel = videotrack_resolve_external_provider_label($exturl, false, false);
+        $this->assertSame('cdn.example.com', $providerlabel);
+
+        $exthtml = $OUTPUT->render_from_template('mod_videotrack/player', [
+            'cmid' => $cm->id,
+            'activityname' => 'External Video',
+            'videourl' => $exturl,
+            'isexternalmedia' => true,
+            'externalprovider' => $providerlabel,
+            'externalmediatitle' => get_string('externalmedia_title', 'mod_videotrack'),
+            'externalmedianotice' => get_string('externalmedia_notice', 'mod_videotrack', $providerlabel),
+            'externalmediaremember' => get_string('externalmedia_remember', 'mod_videotrack', $providerlabel),
+            'externalmedialoadbtn' => get_string('externalmedia_loadbtn', 'mod_videotrack'),
+        ]);
+        $this->assertStringContainsString('id="vt-external-consent-gate"', $exthtml);
+        $this->assertStringContainsString('id="vt-remember-external-chk"', $exthtml);
+        $this->assertStringContainsString('data-external-src="https://cdn.example.com/lecture.mp4"', $exthtml);
+        $this->assertStringNotContainsString('<source src="https://cdn.example.com/lecture.mp4"', $exthtml);
+
+        $gdrivehtml = $OUTPUT->render_from_template('mod_videotrack/player', [
+            'cmid' => $cm->id,
+            'activityname' => 'Drive Video',
+            'videourl' => 'https://drive.google.com/file/d/abc123/preview',
+            'isgdrive' => true,
+            'isexternalmedia' => true,
+            'externalprovider' => 'Google Drive (drive.google.com)',
+            'externalmediatitle' => get_string('externalmedia_title', 'mod_videotrack'),
+            'externalmedianotice' => get_string('externalmedia_notice', 'mod_videotrack', 'Google Drive (drive.google.com)'),
+            'externalmedialoadbtn' => get_string('externalmedia_loadbtn', 'mod_videotrack'),
+        ]);
+        $this->assertStringContainsString('id="vt-external-consent-gate"', $gdrivehtml);
+        $this->assertStringContainsString('src="about:blank" data-external-src="https://drive.google.com/', $gdrivehtml);
+    }
+
+    /**
+     * VTRK-PRIV-002: YouTube/Drive thumbnails cache locally via pluginfile.php while blocking SSRF redirects and SVG/HTML.
+     */
+    public function test_server_cached_thumbnails_serve_locally_and_block_ssrf_and_svg(): void {
+        global $CFG;
+        require_once($CFG->libdir . '/filelib.php');
+
+        [$course, $student, $videotrack, $cm] = $this->setup_activity([
+            'videourl' => 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+            'displaymode' => 1,
+        ]);
+        $context = \context_module::instance($cm->id);
+        $this->setUser($student);
+
+        // 1. Source resolver strictly maps only validated YouTube and Google Drive IDs to hardcoded HTTPS hosts.
+        $this->assertSame(
+            'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+            videotrack_resolve_external_thumbnail_source('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+        );
+        $this->assertSame(
+            'https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOp&sz=w640',
+            videotrack_resolve_external_thumbnail_source('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/preview')
+        );
+        $this->assertSame('', videotrack_resolve_external_thumbnail_source('https://cdn.example.com/lecture.mp4'));
+        $this->assertSame('', videotrack_resolve_external_thumbnail_source('http://127.0.0.1/internal.jpg'));
+
+        // 2. Google Drive redirect allowlist permits only HTTPS googleusercontent.com on port 443.
+        $this->assertTrue(videotrack_is_allowed_gdrive_thumb_redirect('https://lh3.googleusercontent.com/d/1AbCdEf=w640'));
+        $this->assertFalse(videotrack_is_allowed_gdrive_thumb_redirect('http://lh3.googleusercontent.com/d/1AbCdEf'));
+        $this->assertFalse(videotrack_is_allowed_gdrive_thumb_redirect('https://googleusercontent.com.evil.com/x.jpg'));
+        $this->assertFalse(videotrack_is_allowed_gdrive_thumb_redirect('https://169.254.169.254/latest/meta-data/'));
+
+        // Build a deterministic 32x32 binary PNG payload.
+        $ihdr = pack('NNCCCCC', 32, 32, 8, 2, 0, 0, 0);
+        $pngchunk = static function (string $type, string $data): string {
+            return pack('N', strlen($data)) . $type . $data . pack('N', crc32($type . $data));
+        };
+        $rawscanlines = str_repeat("\x00" . str_repeat("\x0e\xa5\xe9", 32), 32);
+        $validpng = "\x89PNG\r\n\x1a\n"
+            . $pngchunk('IHDR', $ihdr)
+            . $pngchunk('IDAT', gzcompress($rawscanlines))
+            . $pngchunk('IEND', '');
+
+        $buildstubcurl = static function (array $map): \curl {
+            return new class ($map) extends \curl {
+                /** @var array Canned URL response map. */
+                private array $map;
+                /** @var array Last response info. */
+                private array $lastinfo = [];
+                /** @var array Last response headers. */
+                private array $lastheaders = [];
+
+                /**
+                 * Constructor.
+                 *
+                 * @param array $map URL to [code, body, headers] map.
+                 */
+                public function __construct(array $map) {
+                    $this->map = $map;
+                }
+
+                /**
+                 * No-op option setter for offline stub.
+                 *
+                 * @param array $options Curl options.
+                 */
+                public function setopt($options = []) {
+                }
+
+                /**
+                 * Returns canned response body for $url.
+                 *
+                 * @param string $url Target URL.
+                 * @param array $params Unused params.
+                 * @param array $options Unused options.
+                 * @return string Response body.
+                 */
+                public function get($url, $params = [], $options = []) {
+                    $entry = $this->map[$url] ?? [404, '', []];
+                    $this->lastinfo = ['http_code' => $entry[0], 'redirect_url' => $entry[2]['Location'] ?? ''];
+                    $this->lastheaders = $entry[2] ?? [];
+                    return $entry[1];
+                }
+
+                /**
+                 * Returns canned curl info.
+                 *
+                 * @return array
+                 */
+                public function get_info() {
+                    return $this->lastinfo;
+                }
+
+                /**
+                 * Returns canned HTTP headers.
+                 *
+                 * @return array
+                 */
+                public function getResponse() {
+                    return $this->lastheaders;
+                }
+            };
+        };
+
+        // 3. Rejects non-raster SVG/HTML payloads so stored XSS via pluginfile.php is impossible.
+        $svgcurl = $buildstubcurl([
+            'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg' => [200, '<svg><script>alert(1)</script></svg>', []],
+        ]);
+        $this->assertNull(videotrack_sync_cached_thumbnail($videotrack->videourl, $context, $svgcurl));
+
+        // 4. Caches valid YouTube raster image locally and serves it from Moodle pluginfile.php (zero i.ytimg.com leak).
+        $ytcurl = $buildstubcurl([
+            'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg' => [200, $validpng, []],
+        ]);
+        $storedyt = videotrack_sync_cached_thumbnail($videotrack->videourl, $context, $ytcurl);
+        $this->assertNotNull($storedyt);
+
+        $ytthumb = videotrack_resolve_subtile_thumb($videotrack, (int)$cm->id);
+        $this->assertSame('image', $ytthumb['thumbtype']);
+        $this->assertStringContainsString('/pluginfile.php/', $ytthumb['thumburl']);
+        $this->assertStringContainsString('/mod_videotrack/thumbnail/0/', $ytthumb['thumburl']);
+        $this->assertStringNotContainsString('ytimg.com', $ytthumb['thumburl']);
+
+        // 5. Google Drive 302 redirect to evil host fails; 302 to lh3.googleusercontent.com caches locally.
+        [$vtdrive, $cmdrive] = $this->create_videotrack_in_course($course, [
+            'videourl' => 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/preview',
+            'isgdrive' => 1,
+            'manualtime' => 60,
+            'displaymode' => 1,
+        ]);
+        $ctxdrive = \context_module::instance($cmdrive->id);
+
+        $evilredirect = $buildstubcurl([
+            'https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOp&sz=w640' => [
+                302,
+                '',
+                ['Location' => 'https://evil.example.com/steal.png'],
+            ],
+            'https://evil.example.com/steal.png' => [200, $validpng, []],
+        ]);
+        $this->assertNull(videotrack_sync_cached_thumbnail($vtdrive->videourl, $ctxdrive, $evilredirect));
+
+        $goodredirect = $buildstubcurl([
+            'https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOp&sz=w640' => [
+                302,
+                '',
+                ['Location' => 'https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOp=w640'],
+            ],
+            'https://lh3.googleusercontent.com/d/1AbCdEfGhIjKlMnOp=w640' => [200, $validpng, []],
+        ]);
+        $storeddrive = videotrack_sync_cached_thumbnail($vtdrive->videourl, $ctxdrive, $goodredirect);
+        $this->assertNotNull($storeddrive);
+        $drivethumb = videotrack_resolve_subtile_thumb($vtdrive, (int)$cmdrive->id);
+        $this->assertSame('image', $drivethumb['thumbtype']);
+        $this->assertStringContainsString('/mod_videotrack/thumbnail/0/', $drivethumb['thumburl']);
+        $this->assertStringNotContainsString('drive.google.com', $drivethumb['thumburl']);
+
+        // 6. Direct external MP4/HeyGen preview URL & SSRF DNS-pinning validators block private IPs, ports, and non-video bytes.
+        $this->assertSame(
+            'https://resource2.heygen.ai/video/transcode/abc/1920x1080_caption.mp4',
+            videotrack_validate_preview_video_url('https://resource2.heygen.ai/video/transcode/abc/1920x1080_caption.mp4')
+        );
+        $this->assertSame('', videotrack_validate_preview_video_url('https://www.youtube.com/watch?v=dQw4w9WgXcQ'));
+        $this->assertSame('', videotrack_validate_preview_video_url('https://drive.google.com/file/d/abc/preview'));
+        $this->assertSame('', videotrack_validate_preview_video_url('https://example.com/not-a-video.html'));
+        $this->assertSame('', videotrack_validate_preview_video_url('http://127.0.0.1/internal.mp4'));
+        $this->assertSame('', videotrack_validate_preview_video_url('http://localhost/internal.mp4'));
+        $this->assertSame('', videotrack_validate_preview_video_url('https://cdn.example.com:8443/customport.mp4'));
+
+        $this->assertFalse(videotrack_is_public_ip_address('127.0.0.1'));
+        $this->assertFalse(videotrack_is_public_ip_address('10.0.0.5'));
+        $this->assertFalse(videotrack_is_public_ip_address('172.18.0.2'));
+        $this->assertFalse(videotrack_is_public_ip_address('169.254.169.254'));
+        $this->assertFalse(videotrack_is_public_ip_address('::1'));
+        $this->assertFalse(videotrack_is_public_ip_address('::ffff:127.0.0.1'));
+        $this->assertTrue(videotrack_is_public_ip_address('93.184.216.34'));
+
+        $this->assertNull(videotrack_resolve_public_preview_endpoint('https://nip.example.com/a.mp4', ['127.0.0.1']));
+        $this->assertNull(
+            videotrack_resolve_public_preview_endpoint('https://dual.example.com/a.mp4', ['93.184.216.34', '10.0.0.2'])
+        );
+        $this->assertNull(videotrack_resolve_public_preview_endpoint('https://cdn.example.com:8080/a.mp4', ['93.184.216.34']));
+        $resolved = videotrack_resolve_public_preview_endpoint('https://cdn.example.com/a.mp4', ['93.184.216.34']);
+        $this->assertSame(['host' => 'cdn.example.com', 'port' => 443, 'ip' => '93.184.216.34'], $resolved);
+
+        $this->assertTrue(videotrack_has_valid_video_container_header(pack('Na4a4N', 16, 'ftyp', 'isom', 512)));
+        $this->assertTrue(videotrack_has_valid_video_container_header("\x1A\x45\xDF\xA3\x84\x42\x82\x81\x77\x00\x00\x00"));
+        $this->assertFalse(videotrack_has_valid_video_container_header('{"secret":"internal-json-response"}'));
+        $this->assertFalse(videotrack_has_valid_video_container_header('<html><body>Error</body></html>'));
+
+        // 7. Deleting the activity removes cached thumbnail files from Moodle file storage.
+        $fs = get_file_storage();
+        videotrack_delete_instance($videotrack->id);
+        $this->assertTrue($fs->is_area_empty($context->id, 'mod_videotrack', 'thumbnail'));
     }
 }

@@ -20,7 +20,7 @@
  * @copyright  2026 EduPlugins Studio
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  */
-define(['core/str'], function(str) {
+define(['core/str', 'core/ajax', 'core/config'], function(str, ajax, cfg) {
     var ytQueue = [];
     var ytLoading = false;
 
@@ -83,15 +83,30 @@ define(['core/str'], function(str) {
     };
 
     /**
-     * Checks whether a URL points to a wrapper page whose media duration cannot be probed in browser metadata.
+     * Checks whether a URL points to a Google Drive wrapper page whose media duration cannot be probed automatically.
      *
      * @param {String} rawUrl Candidate URL.
-     * @return {Boolean} True if Google Drive or HeyGen share page.
+     * @return {Boolean} True if Google Drive share/preview page.
      */
     var isManualOnlyWrapperUrl = function(rawUrl) {
         try {
             var host = (new URL(rawUrl)).hostname.toLowerCase();
-            return host === 'drive.google.com' || host === 'app.heygen.com';
+            return host === 'drive.google.com';
+        } catch (e) {
+            return false;
+        }
+    };
+
+    /**
+     * Checks whether a URL points strictly to an HTTPS HeyGen video/share/embed page.
+     *
+     * @param {String} rawUrl Candidate URL.
+     * @return {Boolean} True if https://app.heygen.com URL.
+     */
+    var isHeyGenShareUrl = function(rawUrl) {
+        try {
+            var parsed = new URL(rawUrl);
+            return parsed.protocol.toLowerCase() === 'https:' && parsed.hostname.toLowerCase() === 'app.heygen.com';
         } catch (e) {
             return false;
         }
@@ -287,6 +302,65 @@ define(['core/str'], function(str) {
     };
 
     /**
+     * Resolves HeyGen video duration via Moodle's authenticated metadata service, falling back to HTML5 MP4 probing
+     * when the HeyGen page omits structured duration metadata.
+     *
+     * @param {String} heygenUrl Allowlisted https://app.heygen.com URL.
+     * @param {Number} contextId Course or module context ID.
+     * @param {Function} done Invoked with detected integer seconds (> 0) or 0 on failure.
+     */
+    var probeHeyGenDuration = function(heygenUrl, contextId, done) {
+        var ctxId = Number(contextId) || 0;
+        if (ctxId <= 0 || !ajax || typeof ajax.call !== 'function') {
+            done(0);
+            return;
+        }
+
+        var finished = false;
+        var finish = function(sec) {
+            if (finished) {
+                return;
+            }
+            finished = true;
+            done(sec);
+        };
+
+        var timeoutId = setTimeout(function() {
+            finish(0);
+        }, 8000);
+
+        try {
+            var requests = ajax.call([{
+                methodname: 'mod_videotrack_resolve_heygen_metadata',
+                args: {
+                    contextid: ctxId,
+                    url: heygenUrl
+                }
+            }]);
+            requests[0].done(function(res) {
+                clearTimeout(timeoutId);
+                var dur = res && isFinite(Number(res.duration)) ? Math.floor(Number(res.duration)) : 0;
+                if (dur > 0) {
+                    finish(dur);
+                    return;
+                }
+                var mp4Url = res && typeof res.mp4url === 'string' ? res.mp4url.trim() : '';
+                if (mp4Url !== '' && /^https:\/\//i.test(mp4Url)) {
+                    probeHtml5Duration(mp4Url, finish);
+                    return;
+                }
+                finish(0);
+            }).fail(function() {
+                clearTimeout(timeoutId);
+                finish(0);
+            });
+        } catch (e) {
+            clearTimeout(timeoutId);
+            finish(0);
+        }
+    };
+
+    /**
      * Synchronizes the native HTML5 colour input with the hidden accentcolor form field.
      */
     var initColorPicker = function() {
@@ -308,8 +382,11 @@ define(['core/str'], function(str) {
 
     /**
      * Binds automatic video duration detection to the URL field and local video filemanager.
+     *
+     * @param {Number} [contextId] Course or module context ID for server-assisted HeyGen metadata resolution.
      */
-    var initDurationDetector = function() {
+    var initDurationDetector = function(contextId) {
+        var resolvedContextId = Number(contextId) || Number(cfg && cfg.contextid) || 0;
         var urlInput = document.getElementById('id_videourl');
         var hInput = document.getElementById('id_manualtime_h');
         var mInput = document.getElementById('id_manualtime_m');
@@ -443,6 +520,8 @@ define(['core/str'], function(str) {
                 var ytId = extractYouTubeId(rawUrl);
                 if (ytId !== '') {
                     probeYouTubeDuration(ytId, handleResult);
+                } else if (isHeyGenShareUrl(rawUrl)) {
+                    probeHeyGenDuration(rawUrl, resolvedContextId, handleResult);
                 } else if (/^https?:\/\//i.test(rawUrl)) {
                     probeHtml5Duration(rawUrl, handleResult);
                 } else {
@@ -537,10 +616,12 @@ define(['core/str'], function(str) {
     return {
         /**
          * Initializes VideoTrack activity form enhancements.
+         *
+         * @param {Number} [contextId] Course or module context ID.
          */
-        init: function() {
+        init: function(contextId) {
             initColorPicker();
-            initDurationDetector();
+            initDurationDetector(contextId);
         }
     };
 });

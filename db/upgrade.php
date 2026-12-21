@@ -115,5 +115,56 @@ function xmldb_videotrack_upgrade($oldversion): bool {
         upgrade_mod_savepoint(true, 2026102703, 'videotrack');
     }
 
+    if ($oldversion < 2026122000) {
+        $vttable = new xmldb_table('videotrack');
+        $extnoticefield = new xmldb_field(
+            'externalnotice',
+            XMLDB_TYPE_INTEGER,
+            '1',
+            null,
+            XMLDB_NOTNULL,
+            null,
+            '1',
+            'displaymode'
+        );
+        if (!$dbman->field_exists($vttable, $extnoticefield)) {
+            $dbman->add_field($vttable, $extnoticefield);
+        }
+
+        $table = new xmldb_table('videotrack_sessions');
+
+        $table->add_field('id', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, XMLDB_SEQUENCE, null);
+        $table->add_field('videotrackid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('userid', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('sessionkey', XMLDB_TYPE_CHAR, '64', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('anchorposition', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('verifiedposition', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('clockanchorpos', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('clockanchortime', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('activegrant', XMLDB_TYPE_CHAR, '64', null, null, null, null);
+        $table->add_field('grantposition', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('prevgrant', XMLDB_TYPE_CHAR, '64', null, null, null, null);
+        $table->add_field('prevgrantposition', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('grantexpires', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('lasttokenat', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('lastgrantspan', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('streamedat', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, '0');
+        $table->add_field('timecreated', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+        $table->add_field('timemodified', XMLDB_TYPE_INTEGER, '10', null, XMLDB_NOTNULL, null, null);
+
+        $table->add_key('primary', XMLDB_KEY_PRIMARY, ['id']);
+        $table->add_key('videotrackid', XMLDB_KEY_FOREIGN, ['videotrackid'], 'videotrack', ['id']);
+        $table->add_key('userid', XMLDB_KEY_FOREIGN, ['userid'], 'user', ['id']);
+
+        $table->add_index('sessionkey_idx', XMLDB_INDEX_UNIQUE, ['sessionkey']);
+        $table->add_index('videotrack_user_idx', XMLDB_INDEX_NOTUNIQUE, ['videotrackid', 'userid']);
+
+        if (!$dbman->table_exists($table)) {
+            $dbman->create_table($table);
+        }
+
+        upgrade_mod_savepoint(true, 2026122000, 'videotrack');
+    }
+
     return true;
 }

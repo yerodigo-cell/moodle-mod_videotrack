@@ -71,8 +71,7 @@ $event->add_record_snapshot('course_modules', $cm);
 $event->add_record_snapshot('videotrack', $videotrack);
 $event->trigger();
 
-$rawurl = html_entity_decode(trim($videotrack->videourl ?? ''));
-$videourl = videotrack_sanitize_video_url($rawurl);
+$videourl = videotrack_ensure_fresh_heygen_url($videotrack);
 $isgdrive = videotrack_is_gdrive_url($videourl);
 $ytid = (!$isgdrive && $videourl !== '') ? videotrack_extract_youtube_id($videourl) : '';
 $isyoutube = ($ytid !== '');
@@ -80,6 +79,7 @@ $isyoutube = ($ytid !== '');
 $fs = get_file_storage();
 
 $videomimetype = '';
+$islocalvideo = false;
 if ($videourl === '') {
     $files = $fs->get_area_files($context->id, 'mod_videotrack', 'video', 0, 'sortorder', false);
     foreach ($files as $f) {
@@ -94,6 +94,7 @@ if ($videourl === '') {
                 $f->get_filename()
             )->out();
             $isyoutube = false;
+            $islocalvideo = true;
             break;
         }
     }
@@ -103,6 +104,18 @@ if ($videourl === '') {
         $videomimetype = 'video/mp4';
     }
 }
+
+$hasexternalurl = (!$islocalvideo && $videourl !== '');
+$externalprovider = $hasexternalurl
+    ? videotrack_resolve_external_provider_label($videourl, $isyoutube, $isgdrive)
+    : '';
+$providerkey = $hasexternalurl
+    ? videotrack_resolve_external_provider_key($videourl, $isyoutube, $isgdrive)
+    : '';
+$noticeenabled = !isset($videotrack->externalnotice) || !empty($videotrack->externalnotice);
+$hasstudentconsent = ($providerkey !== '')
+    && videotrack_has_external_media_consent((int)$USER->id, $providerkey);
+$isexternalmedia = ($hasexternalurl && $noticeenabled && !$hasstudentconsent);
 
 $captionsurl = '';
 $captionfiles = $fs->get_area_files($context->id, 'mod_videotrack', 'captions', 0, 'sortorder', false);
@@ -130,10 +143,16 @@ foreach ($transcriptionfiles as $tf) {
 }
 
 $manualtime = (int)($videotrack->manualtime ?? 0);
+$authoritativeduration = videotrack_resolve_authoritative_duration($videotrack, $context->id);
+$effectiveduration = ($authoritativeduration > 0) ? $authoritativeduration : $manualtime;
+$segmentlength = \mod_videotrack\external\save_progress::get_segment_length($effectiveduration);
 $ismanualtrack = !empty($videotrack->isgdrive) && $manualtime > 0;
 $focusmode = !empty($videotrack->focusmode);
 
 $progress = videotrack_handle_view_progress($videotrack, $course, $cm, (int)$USER->id, $isgdrive);
+$sessionkey = (!$isgdrive || $ismanualtrack)
+    ? videotrack_create_playback_session($videotrack, $context, (int)$USER->id, $progress)
+    : '';
 
 $currentpercent = $progress ? (int)$progress->highestpercent : 0;
 $highesttime = ($progress && isset($progress->highesttime)) ? (int)$progress->highesttime : 0;
@@ -186,6 +205,16 @@ $templatecontext = [
     'transcriptiontitle' => get_string('transcription', 'mod_videotrack'),
     'isyoutube' => $isyoutube,
     'isgdrive' => $isgdrive,
+    'isexternalmedia' => $isexternalmedia,
+    'externalprovider' => $externalprovider,
+    'externalmediatitle' => get_string('externalmedia_title', 'mod_videotrack'),
+    'externalmedianotice' => $isexternalmedia
+        ? get_string('externalmedia_notice', 'mod_videotrack', $externalprovider)
+        : '',
+    'externalmediaremember' => $isexternalmedia
+        ? get_string('externalmedia_remember', 'mod_videotrack', $externalprovider)
+        : '',
+    'externalmedialoadbtn' => get_string('externalmedia_loadbtn', 'mod_videotrack'),
     'focusmode' => $focusmode,
     'focusmodebadge' => get_string('focusmode_badge', 'mod_videotrack'),
     'focusmodepaused' => get_string('focusmode_paused', 'mod_videotrack'),
@@ -216,14 +245,17 @@ $templatecontext = [
 if (!$isgdrive || $ismanualtrack || $focusmode) {
     $PAGE->requires->js_call_amd('mod_videotrack/tracker', 'init', [
         $cm->id,
-        $videotrack->targetpercent,
+        (int)$videotrack->targetpercent,
         $isyoutube,
         $ytid,
         $currentpercent,
         $highesttime,
         $ismanualtrack,
-        $manualtime,
+        $effectiveduration,
         $focusmode,
+        $sessionkey,
+        $segmentlength,
+        $isexternalmedia,
     ]);
 }
 

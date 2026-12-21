@@ -42,7 +42,7 @@ class backup_videotrack_activity_structure_step extends backup_activity_structur
         $videotrack = new backup_nested_element('videotrack', ['id'], [
             'course', 'name', 'intro', 'introformat', 'videourl', 'targetpercent',
             'isgdrive', 'manualtime', 'focusmode', 'accentcolor', 'displaymode',
-            'timecreated', 'timemodified',
+            'externalnotice', 'timecreated', 'timemodified',
         ]);
 
         $progresses = new backup_nested_element('progresses');
@@ -73,11 +73,12 @@ class backup_videotrack_activity_structure_step extends backup_activity_structur
         $progress->annotate_ids('user', 'userid');
         $reaction->annotate_ids('user', 'userid');
 
-        // Backup files in 'intro', 'video', 'captions', and 'transcription' fileareas.
+        // Backup files in 'intro', 'video', 'captions', 'transcription', and 'thumbnail' fileareas.
         $videotrack->annotate_files('mod_videotrack', 'intro', null);
         $videotrack->annotate_files('mod_videotrack', 'video', null);
         $videotrack->annotate_files('mod_videotrack', 'captions', null);
         $videotrack->annotate_files('mod_videotrack', 'transcription', null);
+        $videotrack->annotate_files('mod_videotrack', 'thumbnail', null);
 
         return $this->prepare_activity_structure($videotrack);
     }

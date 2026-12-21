@@ -41,7 +41,8 @@ use core_privacy\local\request\writer;
 class provider implements
     \core_privacy\local\metadata\provider,
     \core_privacy\local\request\core_userlist_provider,
-    \core_privacy\local\request\plugin\provider {
+    \core_privacy\local\request\plugin\provider,
+    \core_privacy\local\request\user_preference_provider {
     /**
      * Returns metadata about this system.
      *
@@ -66,7 +67,48 @@ class provider implements
             'timecreated' => 'privacy:metadata:videotrack_reactions:timecreated',
         ], 'privacy:metadata:videotrack_reactions');
 
+        // Ephemeral server-verified playback sessions and segment token timestamps (GHSA-737q-wff7-99cp).
+        $collection->add_database_table('videotrack_sessions', [
+            'userid' => 'privacy:metadata:videotrack_sessions:userid',
+            'anchorposition' => 'privacy:metadata:videotrack_sessions:anchorposition',
+            'verifiedposition' => 'privacy:metadata:videotrack_sessions:verifiedposition',
+            'grantposition' => 'privacy:metadata:videotrack_sessions:grantposition',
+            'grantexpires' => 'privacy:metadata:videotrack_sessions:grantexpires',
+            'streamedat' => 'privacy:metadata:videotrack_sessions:streamedat',
+            'timecreated' => 'privacy:metadata:videotrack_sessions:timecreated',
+            'timemodified' => 'privacy:metadata:videotrack_sessions:timemodified',
+        ], 'privacy:metadata:videotrack_sessions');
+
+        // Closes mod_videotrack/VTRK-PRIV-002 (Issue #12): declare external video providers when external URLs are used.
+        $collection->add_external_location_link('external_video_provider', [
+            'ipaddress' => 'privacy:metadata:external_video_provider:ipaddress',
+            'useragent' => 'privacy:metadata:external_video_provider:useragent',
+            'videourl' => 'privacy:metadata:external_video_provider:videourl',
+        ], 'privacy:metadata:external_video_provider');
+
+        $collection->add_user_preference(
+            'mod_videotrack_external_consent',
+            'privacy:metadata:preference:external_consent'
+        );
+
         return $collection;
+    }
+
+    /**
+     * Export all user preferences for the plugin.
+     *
+     * @param int $userid The userid of the user whose data is to be exported.
+     */
+    public static function export_user_preferences(int $userid) {
+        $consent = get_user_preferences('mod_videotrack_external_consent', null, $userid);
+        if ($consent !== null && $consent !== '') {
+            writer::export_user_preference(
+                'mod_videotrack',
+                'mod_videotrack_external_consent',
+                $consent,
+                get_string('privacy:metadata:preference:external_consent', 'mod_videotrack')
+            );
+        }
     }
 
     /**
@@ -78,6 +120,12 @@ class provider implements
     public static function get_contexts_for_userid(int $userid): contextlist {
         $contextlist = new contextlist();
 
+        $params = [
+            'contextlevel' => CONTEXT_MODULE,
+            'modname' => 'videotrack',
+            'userid' => $userid,
+        ];
+
         $sqlprogress = "SELECT c.id
                           FROM {context} c
                           JOIN {course_modules} cm ON cm.id = c.instanceid AND c.contextlevel = :contextlevel
@@ -85,13 +133,6 @@ class provider implements
                           JOIN {videotrack} v ON v.id = cm.instance
                           JOIN {videotrack_progress} vp ON vp.videotrackid = v.id
                          WHERE vp.userid = :userid";
-
-        $params = [
-            'contextlevel' => CONTEXT_MODULE,
-            'modname' => 'videotrack',
-            'userid' => $userid,
-        ];
-
         $contextlist->add_from_sql($sqlprogress, $params);
 
         // Include contexts where the user has recorded video reactions (VTRK-PRIV-001).
@@ -102,8 +143,17 @@ class provider implements
                            JOIN {videotrack} v ON v.id = cm.instance
                            JOIN {videotrack_reactions} vr ON vr.videotrackid = v.id
                           WHERE vr.userid = :userid";
-
         $contextlist->add_from_sql($sqlreactions, $params);
+
+        // Include contexts where the user has active or recent playback sessions.
+        $sqlsessions = "SELECT c.id
+                          FROM {context} c
+                          JOIN {course_modules} cm ON cm.id = c.instanceid AND c.contextlevel = :contextlevel
+                          JOIN {modules} m ON m.id = cm.module AND m.name = :modname
+                          JOIN {videotrack} v ON v.id = cm.instance
+                          JOIN {videotrack_sessions} vs ON vs.videotrackid = v.id
+                         WHERE vs.userid = :userid";
+        $contextlist->add_from_sql($sqlsessions, $params);
 
         return $contextlist;
     }
@@ -131,7 +181,6 @@ class provider implements
                           JOIN {videotrack} v ON v.id = cm.instance
                           JOIN {videotrack_progress} vp ON vp.videotrackid = v.id
                          WHERE cm.id = :cmid";
-
         $userlist->add_from_sql('userid', $sqlprogress, $params);
 
         // Include users with reactions in this activity context (VTRK-PRIV-001).
@@ -141,8 +190,16 @@ class provider implements
                            JOIN {videotrack} v ON v.id = cm.instance
                            JOIN {videotrack_reactions} vr ON vr.videotrackid = v.id
                           WHERE cm.id = :cmid";
-
         $userlist->add_from_sql('userid', $sqlreactions, $params);
+
+        // Include users with playback sessions in this activity context.
+        $sqlsessions = "SELECT vs.userid
+                          FROM {course_modules} cm
+                          JOIN {modules} m ON m.id = cm.module AND m.name = :modname
+                          JOIN {videotrack} v ON v.id = cm.instance
+                          JOIN {videotrack_sessions} vs ON vs.videotrackid = v.id
+                         WHERE cm.id = :cmid";
+        $userlist->add_from_sql('userid', $sqlsessions, $params);
     }
 
     /**
@@ -220,6 +277,45 @@ class provider implements
                 (object) ['reactions' => $items]
             );
         }
+
+        // 3. Export playback session records (omitting internal cryptographic token hashes).
+        $sqlsessions = "SELECT vs.id, cm.id AS cmid, vs.anchorposition, vs.verifiedposition,
+                               vs.grantposition, vs.grantexpires, vs.streamedat,
+                               vs.timecreated, vs.timemodified
+                          FROM {context} c
+                          JOIN {course_modules} cm ON cm.id = c.instanceid AND c.contextlevel = :contextlevel
+                          JOIN {modules} m ON m.id = cm.module AND m.name = :modname
+                          JOIN {videotrack} v ON v.id = cm.instance
+                          JOIN {videotrack_sessions} vs ON vs.videotrackid = v.id
+                         WHERE c.id $contextsql AND vs.userid = :userid
+                      ORDER BY vs.id ASC";
+
+        $sessions = $DB->get_records_sql($sqlsessions, $params);
+        $sessionsbycm = [];
+
+        foreach ($sessions as $session) {
+            $sessionsbycm[$session->cmid][] = (object) [
+                'anchorposition' => (int) $session->anchorposition,
+                'verifiedposition' => (int) $session->verifiedposition,
+                'grantposition' => (int) $session->grantposition,
+                'grantexpires' => $session->grantexpires
+                    ? \core_privacy\local\request\transform::datetime($session->grantexpires)
+                    : 0,
+                'streamedat' => $session->streamedat
+                    ? \core_privacy\local\request\transform::datetime($session->streamedat)
+                    : 0,
+                'timecreated' => \core_privacy\local\request\transform::datetime($session->timecreated),
+                'timemodified' => \core_privacy\local\request\transform::datetime($session->timemodified),
+            ];
+        }
+
+        foreach ($sessionsbycm as $cmid => $items) {
+            $context = \context_module::instance($cmid);
+            writer::with_context($context)->export_data(
+                [get_string('privacy:sessions', 'mod_videotrack')],
+                (object) ['sessions' => $items]
+            );
+        }
     }
 
     /**
@@ -241,6 +337,7 @@ class provider implements
 
         $DB->delete_records('videotrack_progress', ['videotrackid' => $cm->instance]);
         $DB->delete_records('videotrack_reactions', ['videotrackid' => $cm->instance]);
+        $DB->delete_records('videotrack_sessions', ['videotrackid' => $cm->instance]);
     }
 
     /**
@@ -272,6 +369,10 @@ class provider implements
                 'userid' => $userid,
             ]);
             $DB->delete_records('videotrack_reactions', [
+                'videotrackid' => $cm->instance,
+                'userid' => $userid,
+            ]);
+            $DB->delete_records('videotrack_sessions', [
                 'videotrackid' => $cm->instance,
                 'userid' => $userid,
             ]);
@@ -308,5 +409,6 @@ class provider implements
 
         $DB->delete_records_select('videotrack_progress', "videotrackid = :videotrackid AND userid $usersql", $params);
         $DB->delete_records_select('videotrack_reactions', "videotrackid = :videotrackid AND userid $usersql", $params);
+        $DB->delete_records_select('videotrack_sessions', "videotrackid = :videotrackid AND userid $usersql", $params);
     }
 }

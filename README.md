@@ -19,9 +19,9 @@
 * **Interactive Emoji Reactions:** Students can react in real time using a floating emoji bar, placing visual reaction markers along the video timeline.
 * **Custom Accent Colour (Native Colour Picker):** Teachers can choose the accent colour visually using the browser's native HTML5 colour picker (`<input type="color">`, defaulting to `#0ea5e9` while preserving existing saved hex colours) to match course or institutional branding across the progress bar, seek bar, buttons, transcription accents, and report badges.
 * **Server-Side Security & GDPR Privacy Compliance:**
-  * Per-increment and cumulative wall-clock plausibility checks in `mod_videotrack_save_progress`, deriving every progress increment on the server strictly from validated playback position and authoritative server-stored video duration (auto-detected in the activity settings form for YouTube, direct MP4/WebM URLs, and uploaded files, and verified directly from local MP4/MOV/M4V/WebM headers on the server).
-  * Strict HTTPS host allowlist and TLS peer verification for HeyGen (`app.heygen.com` and `resource2.heygen.ai`, redirects disabled on instance save/update) and Google Drive (`drive.google.com`).
-  * Full Moodle Privacy API coverage (`core_privacy`) for both `videotrack_progress` and `videotrack_reactions`.
+  * Server-verified playback sessions (`{videotrack_sessions}`) with short-lived, sequentially chained per-segment playback tokens (`mod_videotrack_issue_playback_token`), local `pluginfile.php` media-delivery verification, and strict `1.0x` wall-clock plausibility checks in `mod_videotrack_save_progress`.
+  * Strict HTTPS host allowlist, public-IP DNS pinning, and TLS peer verification for HeyGen (`app.heygen.com` and `resource2.heygen.ai`, with automatic SSR duration detection and clean permanent transcode MP4 extraction) and Google Drive (`drive.google.com`), plus local Moodle thumbnail caching and DNS-pinned SSRF-protected byte-range card previews (`preview.php`).
+  * Pre-load external media privacy notice (enabled by default in activity settings, with per-student *"Don't show again"* preference) and full Moodle Privacy API coverage (`core_privacy`) for `videotrack_progress`, `videotrack_reactions`, `videotrack_sessions`, `mod_videotrack_external_consent`, and external video providers (`add_external_location_link`).
 
 ---
 

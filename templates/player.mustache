@@ -28,6 +28,12 @@
         "isyoutube": false,
         "ytid": "",
         "isgdrive": false,
+        "isexternalmedia": false,
+        "externalprovider": "",
+        "externalmediatitle": "External video content",
+        "externalmedianotice": "",
+        "externalmediaremember": "Don't show again for example.com",
+        "externalmedialoadbtn": "Load external video",
         "hascaptions": false,
         "captionsurl": "",
         "captionslang": "en",
@@ -202,7 +208,32 @@
     {{/courseurl}}
 
     <!-- Main Video Wrapper (Edge-to-Edge inside card) -->
-    <div class="vt-player-wrapper">
+    <div class="vt-player-wrapper {{#isexternalmedia}}vt-awaiting-external-media{{/isexternalmedia}}">
+        {{#isexternalmedia}}
+        <!-- External Media Privacy Disclosure Gate (Closes mod_videotrack/VTRK-PRIV-002 / Issue #12) -->
+        <div id="vt-external-consent-gate" class="vt-external-consent-gate" role="region" aria-labelledby="vt-external-consent-title">
+            <div class="vt-external-consent-card">
+                <div class="vt-external-consent-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                    </svg>
+                </div>
+                <h4 id="vt-external-consent-title" class="vt-external-consent-title">{{externalmediatitle}}</h4>
+                <p class="vt-external-consent-desc">{{externalmedianotice}}</p>
+                {{#externalmediaremember}}
+                <label class="vt-external-consent-remember" for="vt-remember-external-chk">
+                    <input type="checkbox" id="vt-remember-external-chk" class="vt-external-consent-checkbox">
+                    <span>{{externalmediaremember}}</span>
+                </label>
+                {{/externalmediaremember}}
+                <button type="button" id="vt-load-external-btn" class="vt-external-consent-btn">
+                    <i class="fa fa-play" aria-hidden="true"></i>
+                    <span>{{externalmedialoadbtn}}</span>
+                </button>
+            </div>
+        </div>
+        {{/isexternalmedia}}
+
         {{^isgdrive}}
         {{#showresumebutton}}
             <!-- Resume Overlay -->
@@ -255,13 +286,28 @@
                 {{/showresumebutton}}
                 <!-- Google Drive Iframe (No Tracking) -->
                 <div class="vt-video-container" style="position: relative; padding-bottom: 56.25%; height: 0; overflow: hidden; max-width: 100%; border-radius: 0;">
+                    {{#isexternalmedia}}
+                    <iframe id="vt-gdrive-iframe" src="about:blank" data-external-src="{{videourl}}" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0;" allowfullscreen="true" webkitallowfullscreen="true" mozallowfullscreen="true"></iframe>
+                    {{/isexternalmedia}}
+                    {{^isexternalmedia}}
                     <iframe src="{{videourl}}" style="position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0;" allowfullscreen="true" webkitallowfullscreen="true" mozallowfullscreen="true"></iframe>
+                    {{/isexternalmedia}}
                 </div>
             {{/isgdrive}}
 
             {{^isgdrive}}
                 <!-- Native HTML5 Player (Local files / Direct MP4) -->
                 <div class="vt-video-container vt-html5-container" style="border-radius: 0; overflow: hidden; background: #000; display: flex; align-items: center; justify-content: center; width: 100%; height: var(--vt-h5-h, auto);">
+                    {{#isexternalmedia}}
+                    <video id="videotrack-player" preload="none" playsinline style="width: 100%; max-height: var(--vt-h5-maxh, 650px); object-fit: contain; display: block;">
+                        <source id="vt-video-source" data-external-src="{{videourl}}"{{#videomimetype}} type="{{videomimetype}}"{{/videomimetype}}>
+                        {{#hascaptions}}
+                        <track id="vt-captions-track" kind="captions" src="{{captionsurl}}" srclang="{{captionslang}}" label="{{#str}}subtitles, mod_videotrack{{/str}}" default>
+                        {{/hascaptions}}
+                        {{#str}}nohtml5video, mod_videotrack{{/str}}
+                    </video>
+                    {{/isexternalmedia}}
+                    {{^isexternalmedia}}
                     <video id="videotrack-player" preload="metadata" playsinline style="width: 100%; max-height: var(--vt-h5-maxh, 650px); object-fit: contain; display: block;">
                         <source src="{{videourl}}"{{#videomimetype}} type="{{videomimetype}}"{{/videomimetype}}>
                         {{#hascaptions}}
@@ -269,6 +315,7 @@
                         {{/hascaptions}}
                         {{#str}}nohtml5video, mod_videotrack{{/str}}
                     </video>
+                    {{/isexternalmedia}}
                 </div>
             {{/isgdrive}}
         {{/isyoutube}}
@@ -386,7 +433,7 @@
 </div>
 
 {{#js}}
-require(['jquery'], function($) {
+require(['jquery', 'core/ajax'], function($, ajax) {
     var inPopup = {{#inpopup}}true{{/inpopup}}{{^inpopup}}false{{/inpopup}};
 
     var hideNonCardSiblings = function(card) {
@@ -552,6 +599,52 @@ require(['jquery'], function($) {
     $('#vt-close-resume-hint').on('click', function(e) {
         e.preventDefault();
         $('#vt-resume-hint-alert').fadeOut(180);
+    });
+
+    $('#vt-load-external-btn').on('click', function(e) {
+        e.preventDefault();
+        window.vtExternalMediaAccepted = true;
+        var rememberChk = document.getElementById('vt-remember-external-chk');
+        if (rememberChk && rememberChk.checked) {
+            ajax.call([{
+                methodname: 'mod_videotrack_save_external_consent',
+                args: {cmid: Number("{{cmid}}") || 0}
+            }]);
+        }
+        $('#vt-external-consent-gate').fadeOut(160);
+
+        var gdriveEl = document.getElementById('vt-gdrive-iframe');
+        if (gdriveEl && gdriveEl.getAttribute('data-external-src')) {
+            gdriveEl.setAttribute('src', gdriveEl.getAttribute('data-external-src'));
+            gdriveEl.removeAttribute('data-external-src');
+        }
+
+        var sourceEl = document.getElementById('vt-video-source');
+        var videoEl = document.getElementById('videotrack-player');
+        if (sourceEl && videoEl && sourceEl.getAttribute('data-external-src')) {
+            var releaseAspectPlaceholder = function() {
+                $('.vt-player-wrapper').removeClass('vt-awaiting-external-media');
+                syncParentIframeHeight();
+            };
+            videoEl.addEventListener('loadedmetadata', releaseAspectPlaceholder, {once: true});
+            videoEl.addEventListener('error', releaseAspectPlaceholder, {once: true});
+            sourceEl.setAttribute('src', sourceEl.getAttribute('data-external-src'));
+            sourceEl.removeAttribute('data-external-src');
+            videoEl.load();
+            if (!$('#vt-resume-overlay').is(':visible')) {
+                var playPromise = videoEl.play();
+                if (playPromise && typeof playPromise.catch === 'function') {
+                    playPromise.catch(function() {
+                        // Browser autoplay restriction fallback; user can click play control.
+                    });
+                }
+            }
+        } else {
+            $('.vt-player-wrapper').removeClass('vt-awaiting-external-media');
+        }
+
+        document.dispatchEvent(new CustomEvent('vt:externalmedialoaded'));
+        setTimeout(syncParentIframeHeight, 120);
     });
 
     if (inPopup) {

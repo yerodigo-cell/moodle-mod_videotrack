@@ -40,7 +40,7 @@ class mod_videotrack_mod_form extends moodleform_mod {
         global $COURSE, $PAGE;
         $mform = $this->_form;
         $PAGE->requires->css(new moodle_url('/mod/videotrack/styles.css'));
-        $PAGE->requires->js_call_amd('mod_videotrack/form', 'init');
+        $PAGE->requires->js_call_amd('mod_videotrack/form', 'init', [(int)$this->context->id]);
 
         $mform->addElement('header', 'general', get_string('general', 'form'));
         $mform->addElement('text', 'name', get_string('name', 'moodle'), ['size' => '64']);
@@ -162,6 +162,18 @@ class mod_videotrack_mod_form extends moodleform_mod {
         );
         $mform->addHelpButton('focusmode', 'focusmode', 'mod_videotrack');
         $mform->setDefault('focusmode', 0);
+
+        // External media privacy disclosure notice (enabled by default; VTRK-PRIV-002 / Issue #12).
+        $mform->addElement(
+            'advcheckbox',
+            'externalnotice',
+            get_string('externalnotice', 'mod_videotrack'),
+            get_string('externalnotice_desc', 'mod_videotrack'),
+            null,
+            [0, 1]
+        );
+        $mform->addHelpButton('externalnotice', 'externalnotice', 'mod_videotrack');
+        $mform->setDefault('externalnotice', 1);
 
         $this->standard_coursemodule_elements();
         $this->add_action_buttons();
@@ -300,6 +312,17 @@ class mod_videotrack_mod_form extends moodleform_mod {
 
             $defaultvalues['accentcolor'] = videotrack_normalize_colorpicker_hex($defaultvalues['accentcolor'] ?? '#0ea5e9');
             $defaultvalues['displaymode'] = isset($defaultvalues['displaymode']) ? (int)$defaultvalues['displaymode'] : 0;
+
+            if (!empty($defaultvalues['videourl'])) {
+                $existingurl = trim((string)$defaultvalues['videourl']);
+                if (
+                    videotrack_is_allowed_heygen_url($existingurl)
+                    || videotrack_is_obfuscated_heygen_files_url($existingurl)
+                    || (videotrack_is_heygen_cdn_url($existingurl) && videotrack_is_heygen_url_expired($existingurl))
+                ) {
+                    $defaultvalues['videourl'] = videotrack_ensure_fresh_heygen_url($this->current);
+                }
+            }
         } else {
             $defaultvalues[$enabledel] = 1;
             $defaultvalues[$valueel] = 80;
@@ -463,6 +486,15 @@ class mod_videotrack_mod_form extends moodleform_mod {
             );
         }
 
+        $detectedremote = 0;
+        if ($url !== '' && $manualseconds <= 0 && empty($errors['videourl'])) {
+            $cleanurl = videotrack_sanitize_video_url($url);
+            if ($cleanurl !== '' && videotrack_is_allowed_heygen_url($cleanurl)) {
+                $heygenmeta = videotrack_extract_heygen_metadata($cleanurl);
+                $detectedremote = max(0, (int)($heygenmeta['duration'] ?? 0));
+            }
+        }
+
         if ($url !== '' && videotrack_is_gdrive_url($url) && $requirestarget) {
             if (!$manualenabled) {
                 $errors['isgdrive'] = get_string('error_gdrivemanualrequired', 'mod_videotrack');
@@ -477,6 +509,7 @@ class mod_videotrack_mod_form extends moodleform_mod {
             && $requirestarget
             && $manualseconds <= 0
             && $detectedlocal <= 0
+            && $detectedremote <= 0
         ) {
             $errors['manualtime_group'] = get_string('error_durationrequired', 'mod_videotrack');
         }

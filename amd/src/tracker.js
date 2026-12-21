@@ -14,7 +14,7 @@
 // along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * AMD module to track video progress.
+ * AMD module to track video progress with short-lived chained segment tokens.
  *
  * @module     mod_videotrack/tracker
  * @copyright  2026 EduPlugins Studio
@@ -22,6 +22,17 @@
  */
 /* global YT */
 define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notification) {
+    /**
+     * Converts a numeric input to a number, falling back when NaN or zero.
+     *
+     * @param {*} val Raw input value.
+     * @param {Number} fallback Fallback numeric value.
+     * @return {Number} Normalized numeric value.
+     */
+    var toNum = function(val, fallback) {
+        return Number(val) || fallback;
+    };
+
     return {
         init: function(
             cmid,
@@ -32,20 +43,35 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             highestTime,
             isManualTrack,
             manualTime,
-            focusMode
+            focusMode,
+            sessionKey,
+            segmentLength,
+            isExternalMedia
         ) {
-            targetPercent = Number(targetPercent) || 0;
-            var highestPercent = Number(currentPercent) || 0;
+            targetPercent = toNum(targetPercent, 0);
+            var highestPercent = toNum(currentPercent, 0);
             var lastSavedPercent = highestPercent;
-            var lastSavedTime = Number(highestTime) || 0;
+            var lastSavedTime = toNum(highestTime, 0);
             window.videotrackLastSavedPercent = lastSavedPercent;
-            var completed = targetPercent > 0 ? (highestPercent >= targetPercent) : false;
-            var maxAllowedTime = Number(highestTime) || 0;
+            var completed = targetPercent > 0 && highestPercent >= targetPercent;
+            var maxAllowedTime = lastSavedTime;
             var isForcing = false;
-            var pendingResumePercent = Number(currentPercent) || 0;
-            var pendingResumeSeconds = Number(highestTime) || 0;
+            var pendingResumePercent = highestPercent;
+            var pendingResumeSeconds = lastSavedTime;
             var isWindowFocused = true;
             var isFreeNavigation = (targetPercent <= 0);
+            var activeSessionKey = String(sessionKey || '');
+            var activeSegmentLen = Math.max(2, toNum(segmentLength, 5));
+            var externalMediaGated = !!isExternalMedia && !window.vtExternalMediaAccepted;
+            var autoPlayYtOnReady = false;
+
+            // Ephemeral per-segment playback token state (GHSA-737q-wff7-99cp / VTRK-SEC-001).
+            var activePlaybackToken = '';
+            var currentGrantPosition = lastSavedTime;
+            var tokenExpiresAtMs = 0;
+            var nextTokenAfterMs = 0;
+            var isRequestingToken = false;
+            var pendingTokenPromise = null;
 
             window.videotrackAllowResumeTo = function(targetSeconds, fallbackPercent) {
                 var sec = Number(targetSeconds) || 0;
@@ -66,9 +92,114 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 return Math.min(100, Math.max(0, highestPercent, byTime));
             };
 
-            // Detect if current player contains a Google Drive preview iframe.
-            var gdriveIframe = document.querySelector('.vt-player-wrapper iframe[src*="drive.google.com"]');
+            // Detect if current player contains a Google Drive preview iframe (active or deferred).
+            var gdriveSelector = '.vt-player-wrapper iframe#vt-gdrive-iframe, ' +
+                '.vt-player-wrapper iframe[src*="drive.google.com"], ' +
+                '.vt-player-wrapper iframe[data-external-src*="drive.google.com"]';
+            var gdriveIframe = document.querySelector(gdriveSelector);
             var isGDriveIframe = !!gdriveIframe;
+
+            var hasValidToken = function() {
+                return activePlaybackToken !== '' && Date.now() < (tokenExpiresAtMs - 2500);
+            };
+
+            var requestSegmentToken = function(currentSec) {
+                var dfd = $.Deferred();
+                if (isFreeNavigation || activeSessionKey === '') {
+                    dfd.resolve(true);
+                    return dfd.promise();
+                }
+                if (isRequestingToken && pendingTokenPromise) {
+                    return pendingTokenPromise;
+                }
+
+                isRequestingToken = true;
+                pendingTokenPromise = dfd.promise();
+                var prevTok = hasValidToken() ? activePlaybackToken : '';
+
+                ajax.call([{
+                    methodname: 'mod_videotrack_issue_playback_token',
+                    args: {
+                        cmid: cmid,
+                        sessionkey: activeSessionKey,
+                        prevtoken: prevTok,
+                        currenttime: Math.max(0, Math.floor(Number(currentSec) || 0))
+                    }
+                }])[0].done(function(res) {
+                    isRequestingToken = false;
+                    pendingTokenPromise = null;
+                    if (res && res.success && res.playbacktoken) {
+                        activePlaybackToken = String(res.playbacktoken);
+                        currentGrantPosition = Math.max(currentGrantPosition, Number(res.grantposition) || 0);
+                        if (res.segmentlength) {
+                            activeSegmentLen = Math.max(2, Number(res.segmentlength) || activeSegmentLen);
+                        }
+                        var minWaitSec = Math.max(1, Number(res.nextafter) || 1);
+                        tokenExpiresAtMs = Date.now() + 40000;
+                        nextTokenAfterMs = Date.now() + (minWaitSec * 1000) + 250;
+                        dfd.resolve(true);
+                        return;
+                    }
+                    dfd.resolve(false);
+                }).fail(function() {
+                    isRequestingToken = false;
+                    pendingTokenPromise = null;
+                    dfd.resolve(false);
+                });
+
+                return pendingTokenPromise;
+            };
+
+            var tickPlaybackToken = function(currentSec, totalDur) {
+                if (isFreeNavigation || activeSessionKey === '') {
+                    return;
+                }
+                var pos = Math.max(0, Number(currentSec) || 0);
+                var dur = Math.max(0, Number(totalDur) || 0);
+                if (!hasValidToken()) {
+                    requestSegmentToken(pos);
+                    return;
+                }
+                if (dur > 0 && currentGrantPosition >= Math.floor(dur)) {
+                    return;
+                }
+                var prefetchLead = Math.min(1.0, Math.max(0.5, activeSegmentLen * 0.12));
+                if (pos >= (currentGrantPosition - prefetchLead) && Date.now() >= nextTokenAfterMs) {
+                    requestSegmentToken(pos);
+                }
+            };
+
+            var ensureTokenForSave = function(reqTime, allowShortWait) {
+                var dfd = $.Deferred();
+                if (isFreeNavigation || activeSessionKey === '') {
+                    dfd.resolve(true);
+                    return dfd.promise();
+                }
+                if (hasValidToken() && reqTime <= currentGrantPosition) {
+                    dfd.resolve(true);
+                    return dfd.promise();
+                }
+
+                var waitMs = hasValidToken() ? Math.max(0, nextTokenAfterMs - Date.now()) : 0;
+                if (waitMs > 0 && (!allowShortWait || waitMs > 2400)) {
+                    dfd.resolve(hasValidToken());
+                    return dfd.promise();
+                }
+
+                var doFetch = function() {
+                    requestSegmentToken(reqTime).always(function(ok) {
+                        dfd.resolve(!!ok || hasValidToken());
+                    });
+                };
+
+                if (waitMs > 0) {
+                    setTimeout(doFetch, waitMs);
+                } else {
+                    doFetch();
+                }
+
+                return dfd.promise();
+            };
 
             /**
              * Checks whether the browser is currently in or transitioning into/out of Fullscreen mode.
@@ -334,6 +465,56 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 return Math.max(0, Math.floor(currentTime));
             };
 
+            var finishQueuedSaves = function(dfd) {
+                if (queuedSave) {
+                    var next = queuedSave;
+                    queuedSave = null;
+                    saveProgress(next.percent, next.force, false).always(function() {
+                        next.dfd.resolve(lastSavedPercent);
+                        dfd.resolve(lastSavedPercent);
+                    });
+                    return;
+                }
+                dfd.resolve(lastSavedPercent);
+            };
+
+            var dispatchSaveRequest = function(reqPercent, reqTime, forceSave, isRetry, dfd) {
+                ajax.call([{
+                    methodname: 'mod_videotrack_save_progress',
+                    args: {
+                        cmid: cmid,
+                        percent: reqPercent,
+                        currenttime: reqTime,
+                        playbacktoken: activePlaybackToken
+                    }
+                }])[0].done(function(res) {
+                    isSaving = false;
+                    if (res && res.success) {
+                        if (reqPercent > lastSavedPercent) {
+                            lastSavedPercent = reqPercent;
+                        }
+                        if (reqTime > lastSavedTime) {
+                            lastSavedTime = reqTime;
+                        }
+                        window.videotrackLastSavedPercent = lastSavedPercent;
+                        notifyParentProgress(lastSavedPercent);
+                    } else if (forceSave && !isRetry && (reqPercent > lastSavedPercent || reqTime > lastSavedTime)) {
+                        // Retry once after 1.05s if paused/flushed in the same Unix second as a prior auto-save.
+                        setTimeout(function() {
+                            saveProgress(reqPercent, true, true).always(function() {
+                                dfd.resolve(lastSavedPercent);
+                            });
+                        }, 1050);
+                        return;
+                    }
+                    finishQueuedSaves(dfd);
+                }).fail(function(ex) {
+                    isSaving = false;
+                    notification.exception(ex);
+                    dfd.resolve(lastSavedPercent);
+                });
+            };
+
             var saveProgress = function(percent, forceSave, isRetry) {
                 var dfd = $.Deferred();
                 var floorPercent = Math.min(100, Math.max(0, Math.floor(percent)));
@@ -341,11 +522,6 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
 
                 var reqPercent = Math.max(floorPercent, Math.floor(highestPercent), lastSavedPercent);
                 var reqTime = Math.max(floorTime, lastSavedTime);
-
-                if (!forceSave && reqPercent <= lastSavedPercent && reqTime <= lastSavedTime) {
-                    dfd.resolve(lastSavedPercent);
-                    return dfd.promise();
-                }
 
                 if (reqPercent <= lastSavedPercent && reqTime <= lastSavedTime) {
                     dfd.resolve(lastSavedPercent);
@@ -370,48 +546,22 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 }
 
                 isSaving = true;
-
-                ajax.call([{
-                    methodname: 'mod_videotrack_save_progress',
-                    args: {
-                        cmid: cmid,
-                        percent: reqPercent,
-                        currenttime: reqTime
-                    }
-                }])[0].done(function(res) {
-                    isSaving = false;
-                    if (res && res.success) {
-                        if (reqPercent > lastSavedPercent) {
-                            lastSavedPercent = reqPercent;
-                        }
-                        if (reqTime > lastSavedTime) {
-                            lastSavedTime = reqTime;
-                        }
-                        window.videotrackLastSavedPercent = lastSavedPercent;
-                        notifyParentProgress(lastSavedPercent);
-                    } else if (forceSave && !isRetry && (reqPercent > lastSavedPercent || reqTime > lastSavedTime)) {
-                        // Retry once after 1.05s if paused/flushed in the same Unix second as a prior auto-save.
-                        setTimeout(function() {
-                            saveProgress(reqPercent, true, true).always(function() {
-                                dfd.resolve(lastSavedPercent);
-                            });
-                        }, 1050);
+                ensureTokenForSave(reqTime, !!forceSave).always(function() {
+                    var boundedTime = (!isFreeNavigation && currentGrantPosition > 0)
+                        ? Math.min(reqTime, currentGrantPosition)
+                        : reqTime;
+                    var boundedPercent = (boundedTime < reqTime && manualTime > 0)
+                        ? Math.min(reqPercent, Math.floor((boundedTime / manualTime) * 100))
+                        : reqPercent;
+                    if (
+                        !isFreeNavigation &&
+                        (!hasValidToken() || (boundedTime <= lastSavedTime && boundedPercent <= lastSavedPercent))
+                    ) {
+                        isSaving = false;
+                        finishQueuedSaves(dfd);
                         return;
                     }
-                    if (queuedSave) {
-                        var next = queuedSave;
-                        queuedSave = null;
-                        saveProgress(next.percent, next.force, false).always(function() {
-                            next.dfd.resolve(lastSavedPercent);
-                            dfd.resolve(lastSavedPercent);
-                        });
-                        return;
-                    }
-                    dfd.resolve(lastSavedPercent);
-                }).fail(function(ex) {
-                    isSaving = false;
-                    notification.exception(ex);
-                    dfd.resolve(lastSavedPercent);
+                    dispatchSaveRequest(boundedPercent, boundedTime, forceSave, isRetry, dfd);
                 });
 
                 return dfd.promise();
@@ -469,27 +619,45 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
 
             if (isManualTrack && manualTime > 0) {
                 maxAllowedTime = lastSavedTime;
-                setTimeout(function() {
-                    var manualTimer = setInterval(function() {
-                        if (document.hidden || (focusMode && !isWindowFocused)) {
-                            return;
-                        }
-
-                        maxAllowedTime += 1;
-                        var currentP = (maxAllowedTime / manualTime) * 100;
-                        updateUI(currentP, manualTime, maxAllowedTime);
-
-                        if (currentP >= targetPercent || currentP >= 100 || completed) {
-                            if (!completed) {
-                                updateUI(Math.max(currentP, targetPercent), manualTime, maxAllowedTime);
-                                saveProgress(Math.max(currentP, targetPercent), true);
+                var manualStarted = false;
+                var startManualTracking = function() {
+                    if (manualStarted) {
+                        return;
+                    }
+                    manualStarted = true;
+                    tickPlaybackToken(maxAllowedTime, manualTime);
+                    setTimeout(function() {
+                        var manualTimer = setInterval(function() {
+                            if (document.hidden || (focusMode && !isWindowFocused)) {
+                                return;
                             }
-                            if (currentP >= 100) {
-                                clearInterval(manualTimer);
+
+                            maxAllowedTime += 1;
+                            tickPlaybackToken(maxAllowedTime, manualTime);
+                            var currentP = (maxAllowedTime / manualTime) * 100;
+                            updateUI(currentP, manualTime, maxAllowedTime);
+
+                            if (currentP >= targetPercent || currentP >= 100 || completed) {
+                                if (!completed) {
+                                    updateUI(Math.max(currentP, targetPercent), manualTime, maxAllowedTime);
+                                    saveProgress(Math.max(currentP, targetPercent), true);
+                                }
+                                if (currentP >= 100) {
+                                    clearInterval(manualTimer);
+                                }
                             }
-                        }
+                        }, 1000);
                     }, 1000);
-                }, 1000);
+                };
+
+                if (externalMediaGated) {
+                    document.addEventListener('vt:externalmedialoaded', function() {
+                        externalMediaGated = false;
+                        startManualTracking();
+                    }, {once: true});
+                } else {
+                    startManualTracking();
+                }
 
                 return;
             }
@@ -501,7 +669,16 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             if (!isYouTube) {
                 var video = document.getElementById('videotrack-player');
                 if (video) {
+                    var clampHtml5PlaybackRate = function() {
+                        if (!isFreeNavigation && video.playbackRate > 1) {
+                            video.playbackRate = 1;
+                        }
+                    };
+
+                    video.addEventListener('ratechange', clampHtml5PlaybackRate);
+
                     video.addEventListener('loadedmetadata', function() {
+                        clampHtml5PlaybackRate();
                         if (video.duration > 0) {
                             var recordedMax = (highestPercent / 100) * video.duration;
                             if (recordedMax > maxAllowedTime) {
@@ -511,9 +688,11 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     });
 
                     video.addEventListener('play', function() {
+                        clampHtml5PlaybackRate();
                         if (focusMode) {
                             setFocusBadgeState(false);
                         }
+                        tickPlaybackToken(video.currentTime || maxAllowedTime, video.duration || manualTime);
                     });
 
                     video.addEventListener('seeking', function() {
@@ -541,6 +720,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     video.addEventListener('timeupdate', function() {
                         if (video.duration <= 0) {
                             return;
+                        }
+
+                        if (!video.paused && !video.ended) {
+                            tickPlaybackToken(video.currentTime, video.duration);
                         }
 
                         if (isFreeNavigation) {
@@ -578,6 +761,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                         if (video.duration > 0 && video.duration > maxAllowedTime) {
                             maxAllowedTime = video.duration;
                         }
+                        tickPlaybackToken(video.duration, video.duration);
                         updateUI(100, video.duration, video.duration);
                         saveProgress(100, true);
                     });
@@ -619,6 +803,65 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     }
                 };
 
+                var clampYtPlaybackRate = function() {
+                    if (!isFreeNavigation && window.ytPlayer && typeof window.ytPlayer.getPlaybackRate === 'function') {
+                        if (window.ytPlayer.getPlaybackRate() > 1 && typeof window.ytPlayer.setPlaybackRate === 'function') {
+                            window.ytPlayer.setPlaybackRate(1);
+                        }
+                    }
+                };
+
+                var checkYtFocusDuringPlay = function() {
+                    if (!focusMode || document.hasFocus()) {
+                        return true;
+                    }
+                    if (isFullscreenOrTransitioning() && !document.hidden) {
+                        return true;
+                    }
+                    var topHasFocus = false;
+                    try {
+                        topHasFocus = !!(window.top && window.top.document && window.top.document.hasFocus());
+                    } catch (e) {
+                        // Ignore cross-origin frame access errors.
+                    }
+                    if (!topHasFocus) {
+                        isWindowFocused = false;
+                        triggerFocusPause();
+                        return false;
+                    }
+                    return true;
+                };
+
+                var handleYtTick = function() {
+                    if (!checkYtFocusDuringPlay()) {
+                        return;
+                    }
+                    clampYtPlaybackRate();
+                    var eDuration = window.ytPlayer.getDuration();
+                    var eCurrentTime = window.ytPlayer.getCurrentTime();
+                    if (!eDuration || eDuration <= 0) {
+                        return;
+                    }
+                    tickPlaybackToken(eCurrentTime, eDuration);
+                    var recordedMaxTick = (highestPercent / 100) * eDuration;
+                    if (recordedMaxTick > maxAllowedTime) {
+                        maxAllowedTime = recordedMaxTick;
+                    }
+                    if (isFreeNavigation) {
+                        if (eCurrentTime > maxAllowedTime) {
+                            maxAllowedTime = eCurrentTime;
+                        }
+                        updateUI((eCurrentTime / eDuration) * 100, eDuration, eCurrentTime);
+                        return;
+                    }
+                    if (eCurrentTime > maxAllowedTime + 1.5) {
+                        window.ytPlayer.seekTo(maxAllowedTime, true);
+                    } else if (eCurrentTime > maxAllowedTime) {
+                        maxAllowedTime = eCurrentTime;
+                        updateUI((maxAllowedTime / eDuration) * 100, eDuration, maxAllowedTime);
+                    }
+                };
+
                 /**
                  * Callback for when player state changes.
                  *
@@ -642,6 +885,8 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     enforceYtSeekLimit(event.data, duration, currentTime);
 
                     if (event.data == YT.PlayerState.PLAYING) {
+                        clampYtPlaybackRate();
+                        tickPlaybackToken(currentTime, duration || manualTime);
                         if (focusMode) {
                             isWindowFocused = true;
                             setFocusBadgeState(false);
@@ -652,46 +897,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                         if (window.vtCheckTimer) {
                             clearInterval(window.vtCheckTimer);
                         }
-                        window.vtCheckTimer = setInterval(function() {
-                            if (focusMode && !document.hasFocus()) {
-                                if (isFullscreenOrTransitioning() && !document.hidden) {
-                                    return;
-                                }
-                                var topHasFocus = false;
-                                try {
-                                    topHasFocus = !!(window.top && window.top.document && window.top.document.hasFocus());
-                                } catch (e) {
-                                    // Ignore cross-origin frame access errors.
-                                }
-                                if (!topHasFocus) {
-                                    isWindowFocused = false;
-                                    triggerFocusPause();
-                                    return;
-                                }
-                            }
-                            var eDuration = window.ytPlayer.getDuration();
-                            var eCurrentTime = window.ytPlayer.getCurrentTime();
-                            if (!eDuration || eDuration <= 0) {
-                                return;
-                            }
-                            var recordedMaxTick = (highestPercent / 100) * eDuration;
-                            if (recordedMaxTick > maxAllowedTime) {
-                                maxAllowedTime = recordedMaxTick;
-                            }
-                            if (isFreeNavigation) {
-                                if (eCurrentTime > maxAllowedTime) {
-                                    maxAllowedTime = eCurrentTime;
-                                }
-                                updateUI((eCurrentTime / eDuration) * 100, eDuration, eCurrentTime);
-                                return;
-                            }
-                            if (eCurrentTime > maxAllowedTime + 1.5) {
-                                window.ytPlayer.seekTo(maxAllowedTime, true);
-                            } else if (eCurrentTime > maxAllowedTime) {
-                                maxAllowedTime = eCurrentTime;
-                                updateUI((maxAllowedTime / eDuration) * 100, eDuration, maxAllowedTime);
-                            }
-                        }, 300);
+                        window.vtCheckTimer = setInterval(handleYtTick, 300);
                     } else {
                         if (window.vtCheckTimer) {
                             clearInterval(window.vtCheckTimer);
@@ -709,6 +915,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                         if (duration > 0 && duration > maxAllowedTime) {
                             maxAllowedTime = duration;
                         }
+                        tickPlaybackToken(duration, duration);
                         updateUI(100, duration, duration);
                         saveProgress(100, true);
                     }
@@ -724,21 +931,41 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                             'disablekb': 1
                         },
                         events: {
+                            'onReady': function() {
+                                clampYtPlaybackRate();
+                                if (autoPlayYtOnReady && window.ytPlayer && typeof window.ytPlayer.playVideo === 'function') {
+                                    autoPlayYtOnReady = false;
+                                    window.ytPlayer.playVideo();
+                                }
+                            },
+                            'onPlaybackRateChange': clampYtPlaybackRate,
                             'onStateChange': onPlayerStateChange
                         }
                     });
                 };
 
-                if (typeof window.YT === 'undefined' || typeof window.YT.Player === 'undefined') {
-                    window.onYouTubeIframeAPIReady = function() {
+                var bootYouTube = function() {
+                    if (typeof window.YT === 'undefined' || typeof window.YT.Player === 'undefined') {
+                        window.onYouTubeIframeAPIReady = function() {
+                            initYTPlayer();
+                        };
+                        var tag = document.createElement('script');
+                        tag.src = "https://www.youtube.com/iframe_api";
+                        var firstScriptTag = document.getElementsByTagName('script')[0];
+                        firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+                    } else {
                         initYTPlayer();
-                    };
-                    var tag = document.createElement('script');
-                    tag.src = "https://www.youtube.com/iframe_api";
-                    var firstScriptTag = document.getElementsByTagName('script')[0];
-                    firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+                    }
+                };
+
+                if (externalMediaGated) {
+                    document.addEventListener('vt:externalmedialoaded', function() {
+                        externalMediaGated = false;
+                        autoPlayYtOnReady = !$('#vt-resume-overlay').is(':visible');
+                        bootYouTube();
+                    }, {once: true});
                 } else {
-                    initYTPlayer();
+                    bootYouTube();
                 }
             }
         }

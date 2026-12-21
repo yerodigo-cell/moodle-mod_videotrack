@@ -2,6 +2,36 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.7.5] - 2026-12-20
+
+### HeyGen SSR Compatibility & Automatic Duration Detection
+* **Support for New HeyGen SSR Video Links (`resource2.heygen.ai/video/transcode/...`) & Automatic Duration Detection:**
+  * Updated HeyGen stream extraction (`videotrack_extract_heygen_metadata()` / `videotrack_parse_heygen_mp4_from_html()` / `videotrack_canonicalize_heygen_cdn_mp4_url()` in `lib.php`) to ignore obfuscated `files2.heygen.ai` SSR URLs (`videos-obfuscate-signed-url`, which return HTTP 403 outside HeyGen's JS runtime) and extract clean, permanent public `resource2.heygen.ai` / `resource.heygen.ai` MP4 transcode URLs (stripping transient CloudFront attachment/signature query strings and prioritizing `1080p`/`_caption.mp4` variants matching the requested 32-hex video ID) while maintaining strict HTTPS host validation, TLS peer verification, and public-IP DNS pinning.
+  * Added automatic HeyGen video duration extraction (`videotrack_parse_heygen_duration_from_html()` / `videotrack_parse_iso8601_duration()` in `lib.php`) from Schema.org `VideoObject` JSON-LD (`PT...`) and SSR metadata, exposed to the activity settings form via a new teacher-gated AJAX web service `mod_videotrack_resolve_heygen_metadata` (`classes/external/resolve_heygen_metadata.php`, `db/services.php`, `amd/src/form.js`, `amd/build/form.min.js`) and enforced as a server-side fallback in `mod_form::validation()`, `videotrack_add_instance()`, and `videotrack_update_instance()`.
+  * Added transparent self-healing and resolution (`videotrack_ensure_fresh_heygen_url()`) across `view.php`, `preview.php`, `mod_form.php`, `save_external_consent.php`, and `videotrack_resolve_subtile_thumb()` so unresolved `app.heygen.com` URLs or previously saved `files2.heygen.ai` URLs automatically resolve to the working `resource2.heygen.ai` MP4 stream.
+  * **Backing PHPUnit test (`tests/security_and_privacy_test.php`):**
+    * `test_heygen_ssr_clean_resource2_transcode_duration_extraction_and_self_healing`
+
+### Security & Privacy Fixes
+* **Server-Verified Per-Segment Playback Tokens (`GHSA-737q-wff7-99cp` / `mod_videotrack/VTRK-SEC-001`):**
+  * Added server-tracked playback view sessions (`{videotrack_sessions}`, initialized by `videotrack_create_playback_session()` in `view.php`) and a new AJAX web service `mod_videotrack_issue_playback_token` (`classes/external/issue_playback_token.php`) that issues short-lived (`45s` TTL), sequentially chained per-segment playback tokens bound to `userid`, `videotrackid`, segment window, and real `1.0x` wall-clock pacing (`MAX_PLAYBACK_RATE = 1.08`).
+  * Recorded server-side media delivery proof (`videotrack_record_local_video_stream()`) inside `mod_videotrack_pluginfile()` when serving locally uploaded Moodle video files, and required verified stream delivery before issuing or accepting segment tokens on local video activities.
+  * Updated `classes/external/save_progress.php` (`mod_videotrack_save_progress`) to require an unexpired, server-issued `playbacktoken` covering the reported `currenttime` whenever `targetpercent > 0`, rejecting headless wall-clock-paced API calls made without an active player session.
+  * Updated `mod_videotrack/tracker` (`amd/src/tracker.js` / `amd/build/tracker.min.js`) to request and chain short-lived segment tokens during active playback and clamp restricted playback rate to `1.0x`.
+  * **Backing PHPUnit tests (`tests/security_and_privacy_test.php`):**
+    * `test_save_progress_rejects_headless_1_4x_clock_reports_with_known_duration`
+    * `test_save_progress_detects_uploaded_mp4_duration_when_manualtime_is_zero`
+    * `test_save_progress_incremental_playback_completes_activity`
+* **External Media Privacy Disclosure, Remembered Choice & Local Thumbnail Caching (`Issue #12` / `mod_videotrack/VTRK-PRIV-002`):**
+  * Declared external video host data transfers via `$collection->add_external_location_link('external_video_provider', ...)`, per-user external provider consent via `$collection->add_user_preference('mod_videotrack_external_consent', ...)` (`user_preference_provider`), and `{videotrack_sessions}` across `classes/privacy/provider.php` and `videotrack_delete_instance()`, with full EN/ES localization.
+  * Added an interactive external-media privacy notice gate (`#vt-external-consent-gate` in `templates/player.mustache`, `view.php`, `amd/src/tracker.js`, and `styles.css`) enabled by default via the new *External media privacy notice* activity setting (`externalnotice = 1` in `mod_form.php`), disclosing the external provider host before loading YouTube, Google Drive, or third-party direct video URLs and offering a per-student *"Don't show again for {provider}"* preference (`mod_videotrack_save_external_consent`).
+  * Added server-side thumbnail caching (`videotrack_sync_cached_thumbnail()` in `lib.php`, `thumbnail` filearea in `mod_videotrack_pluginfile()`, and backup/restore support) for YouTube and Google Drive, plus an authenticated, bounded (`<= 1.5 MB` per range) Moodle byte-range preview proxy (`preview.php` / `videotrack_validate_preview_video_url()` / `videotrack_resolve_public_preview_endpoint()`) with public-IP DNS pinning (`CURLOPT_RESOLVE`) and binary video container magic-byte validation for HeyGen and external direct MP4/WebM cards so all course-page thumbnails render from Moodle's own origin without exposing student browsers to third-party hosts.
+  * **Backing PHPUnit tests (`tests/security_and_privacy_test.php`):**
+    * `test_privacy_provider_declares_external_media_and_template_gates_external_urls`
+    * `test_server_cached_thumbnails_serve_locally_and_block_ssrf_and_svg`
+
+---
+
 ## [1.7.4] - 2026-12-06
 
 ### Security, Validation & Moodle Compliance Fixes

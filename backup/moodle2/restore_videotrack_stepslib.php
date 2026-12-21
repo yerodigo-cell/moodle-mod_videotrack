@@ -67,6 +67,7 @@ class restore_videotrack_activity_structure_step extends restore_activity_struct
         $data->focusmode = !empty($data->focusmode) ? 1 : 0;
         $data->accentcolor = videotrack_sanitize_accentcolor($data->accentcolor ?? '');
         $data->displaymode = isset($data->displaymode) ? max(0, min(2, (int)$data->displaymode)) : 0;
+        $data->externalnotice = isset($data->externalnotice) ? (!empty($data->externalnotice) ? 1 : 0) : 1;
         $data->timecreated = $this->apply_date_offset($data->timecreated);
         $data->timemodified = $this->apply_date_offset($data->timemodified);
 
@@ -144,10 +145,11 @@ class restore_videotrack_activity_structure_step extends restore_activity_struct
      * After execute process.
      */
     protected function after_execute() {
-        // Restore files associated with 'intro', 'video', 'captions', and 'transcription' fileareas.
+        // Restore files associated with 'intro', 'video', 'captions', 'transcription', and 'thumbnail' fileareas.
         $this->add_related_files('mod_videotrack', 'intro', null);
         $this->add_related_files('mod_videotrack', 'video', null);
         $this->add_related_files('mod_videotrack', 'captions', null);
         $this->add_related_files('mod_videotrack', 'transcription', null);
+        $this->add_related_files('mod_videotrack', 'thumbnail', null);
     }
 }

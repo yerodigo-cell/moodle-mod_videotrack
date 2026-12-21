@@ -62,54 +62,24 @@ function videotrack_normalize_colorpicker_hex(?string $color): string {
 }
 
 /**
- * Resolves thumbnail/preview media info for a videotrack instance to display inside popup cards.
+ * Resolves the allowlisted remote thumbnail URL for supported external providers (YouTube or Google Drive).
  *
- * @param stdClass $vt Videotrack DB record.
- * @param int $cmid Course module ID.
- * @return array Array with keys 'thumbtype' ('image', 'video', or 'none') and 'thumburl'.
+ * Strictly constructs hardcoded HTTPS URLs from validated IDs so user input can never trigger SSRF.
+ *
+ * @param string $url Activity video URL.
+ * @return string Hardcoded HTTPS thumbnail source URL, or empty string if unsupported.
  */
-function videotrack_resolve_subtile_thumb(stdClass $vt, int $cmid): array {
-    $url = trim((string)($vt->videourl ?? ''));
-
-    // 1. Check if an uploaded video file exists in Moodle file storage.
-    try {
-        $context = context_module::instance($cmid);
-        $fs = get_file_storage();
-        $files = $fs->get_area_files($context->id, 'mod_videotrack', 'video', 0, 'id DESC', false);
-        if (!empty($files)) {
-            $file = reset($files);
-            $fileurl = moodle_url::make_pluginfile_url(
-                $file->get_contextid(),
-                $file->get_component(),
-                $file->get_filearea(),
-                $file->get_itemid(),
-                $file->get_filepath(),
-                $file->get_filename()
-            )->out(false);
-            return [
-                'thumbtype' => 'video',
-                'thumburl' => $fileurl,
-            ];
-        }
-    } catch (Throwable $e) {
-        // Fallback to URL inspection.
-        unset($e);
-    }
-
+function videotrack_resolve_external_thumbnail_source(string $url): string {
+    $url = trim($url);
     if ($url === '') {
-        return ['thumbtype' => 'none', 'thumburl' => ''];
+        return '';
     }
 
-    // 2. YouTube / YouTube Shorts URL.
     $ytid = videotrack_extract_youtube_id($url);
     if ($ytid !== '') {
-        return [
-            'thumbtype' => 'image',
-            'thumburl' => 'https://i.ytimg.com/vi/' . $ytid . '/hqdefault.jpg',
-        ];
+        return 'https://i.ytimg.com/vi/' . $ytid . '/hqdefault.jpg';
     }
 
-    // 3. Google Drive URL.
     if (videotrack_is_gdrive_url($url)) {
         $fileid = '';
         if (preg_match('#/file/d/([a-zA-Z0-9_-]+)#', $url, $m)) {
@@ -117,20 +87,418 @@ function videotrack_resolve_subtile_thumb(stdClass $vt, int $cmid): array {
         } else if (preg_match('#[?&]id=([a-zA-Z0-9_-]+)#', $url, $m)) {
             $fileid = $m[1];
         }
-        if ($fileid !== '') {
-            return [
-                'thumbtype' => 'image',
-                'thumburl' => 'https://drive.google.com/thumbnail?id=' . $fileid . '&sz=w640',
-            ];
+        if ($fileid !== '' && preg_match('/^[a-zA-Z0-9_-]{6,128}$/', $fileid) === 1) {
+            return 'https://drive.google.com/thumbnail?id=' . $fileid . '&sz=w640';
         }
     }
 
-    // 4. Direct MP4 / WebM URL (including extracted HeyGen links).
-    if (preg_match('/[.](mp4|webm|ogg|mov)($|[?])/i', $url)) {
-        return [
-            'thumbtype' => 'video',
-            'thumburl' => $url,
-        ];
+    return '';
+}
+
+/**
+ * Validates whether a Google Drive thumbnail redirect points strictly to an HTTPS googleusercontent.com CDN host.
+ *
+ * @param string $redirecturl Candidate redirect Location URL.
+ * @return bool True if allowed HTTPS Google CDN redirect target.
+ */
+function videotrack_is_allowed_gdrive_thumb_redirect(string $redirecturl): bool {
+    $parts = parse_url(trim($redirecturl));
+    if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+        return false;
+    }
+    if (strtolower($parts['scheme']) !== 'https' || !empty($parts['user'])) {
+        return false;
+    }
+    if (!empty($parts['port']) && (int)$parts['port'] !== 443) {
+        return false;
+    }
+    $host = strtolower($parts['host']);
+    return ($host === 'googleusercontent.com' || preg_match('/^[a-z0-9.-]+\.googleusercontent\.com$/', $host) === 1);
+}
+
+/**
+ * Downloads and caches a YouTube or Google Drive thumbnail into Moodle file storage (filearea 'thumbnail').
+ *
+ * Serves course-card thumbnails locally via pluginfile.php so student browsers never connect to external hosts
+ * on the course page before accepting the external-media privacy notice (VTRK-PRIV-002 / Issue #12).
+ *
+ * @param string $videourl Configured video URL (empty when using a local uploaded video).
+ * @param context_module $context Module context.
+ * @param curl|null $curlclient Optional curl client override for unit testing.
+ * @return stored_file|null Stored local thumbnail file, or null if unavailable.
+ */
+function videotrack_sync_cached_thumbnail(
+    string $videourl,
+    context_module $context,
+    ?curl $curlclient = null
+): ?stored_file {
+    global $CFG;
+    static $failedrequests = [];
+
+    $fs = get_file_storage();
+    $remotesource = videotrack_resolve_external_thumbnail_source($videourl);
+    if ($remotesource === '') {
+        $fs->delete_area_files($context->id, 'mod_videotrack', 'thumbnail');
+        return null;
+    }
+
+    $hashprefix = 'thumb_' . substr(sha1($remotesource), 0, 16) . '.';
+    $existing = $fs->get_area_files($context->id, 'mod_videotrack', 'thumbnail', 0, 'id DESC', false);
+    foreach ($existing as $file) {
+        if (!$file->is_directory() && strpos($file->get_filename(), $hashprefix) === 0) {
+            return $file;
+        }
+    }
+
+    // Clear stale thumbnails belonging to a previous URL on this activity.
+    if (!empty($existing)) {
+        $fs->delete_area_files($context->id, 'mod_videotrack', 'thumbnail');
+    }
+
+    // Avoid live outbound network calls during automated PHPUnit runs unless an explicit mock curl client is supplied.
+    if ($curlclient === null && defined('PHPUNIT_TEST') && PHPUNIT_TEST) {
+        return null;
+    }
+
+    $failkey = $context->id . ':' . $remotesource;
+    if (!empty($failedrequests[$failkey]) && $curlclient === null) {
+        return null;
+    }
+
+    require_once($CFG->libdir . '/filelib.php');
+    $curlopts = [
+        'CURLOPT_USERAGENT' => 'MoodleVideoTrackThumbnailFetcher/1.0',
+        'CURLOPT_SSL_VERIFYPEER' => true,
+        'CURLOPT_SSL_VERIFYHOST' => 2,
+        'CURLOPT_TIMEOUT' => 6,
+        'CURLOPT_CONNECTTIMEOUT' => 4,
+        'CURLOPT_FOLLOWLOCATION' => false,
+        'CURLOPT_MAXREDIRS' => 0,
+    ];
+
+    $curl = $curlclient ?? new curl();
+    $curl->setopt($curlopts);
+    $body = $curl->get($remotesource);
+    $info = is_array($curl->get_info()) ? $curl->get_info() : [];
+    $httpcode = isset($info['http_code']) ? (int)$info['http_code'] : 200;
+
+    // Handle at most one allowlisted HTTPS CDN redirect for Google Drive thumbnails.
+    if (in_array($httpcode, [301, 302, 303, 307, 308], true) && strpos($remotesource, 'https://drive.google.com/') === 0) {
+        $redirecturl = (string)($info['redirect_url'] ?? '');
+        if ($redirecturl === '' && is_array($curl->getResponse())) {
+            foreach ($curl->getResponse() as $hname => $hval) {
+                if (strtolower((string)$hname) === 'location' && is_string($hval)) {
+                    $redirecturl = trim($hval);
+                    break;
+                }
+            }
+        }
+        if ($redirecturl !== '' && videotrack_is_allowed_gdrive_thumb_redirect($redirecturl)) {
+            $curl->setopt($curlopts);
+            $body = $curl->get($redirecturl);
+            $info = is_array($curl->get_info()) ? $curl->get_info() : [];
+            $httpcode = isset($info['http_code']) ? (int)$info['http_code'] : 200;
+        }
+    }
+
+    // Enforce HTTP 200, 2 MB size ceiling, and strict raster image magic-byte verification (never SVG/HTML).
+    if ($httpcode !== 200 || !is_string($body) || $body === '' || strlen($body) > 2097152) {
+        $failedrequests[$failkey] = true;
+        return null;
+    }
+
+    $imginfo = @getimagesizefromstring($body);
+    if (
+        !is_array($imginfo)
+        || (int)$imginfo[0] < 16
+        || (int)$imginfo[1] < 16
+        || (int)$imginfo[0] > 4096
+        || (int)$imginfo[1] > 4096
+    ) {
+        $failedrequests[$failkey] = true;
+        return null;
+    }
+
+    $allowedtypes = [
+        IMAGETYPE_JPEG => 'jpg',
+        IMAGETYPE_PNG => 'png',
+        IMAGETYPE_WEBP => 'webp',
+    ];
+    $imagetype = (int)$imginfo[2];
+    if (!isset($allowedtypes[$imagetype])) {
+        $failedrequests[$failkey] = true;
+        return null;
+    }
+
+    $filerecord = [
+        'contextid' => $context->id,
+        'component' => 'mod_videotrack',
+        'filearea' => 'thumbnail',
+        'itemid' => 0,
+        'filepath' => '/',
+        'filename' => $hashprefix . $allowedtypes[$imagetype],
+    ];
+
+    try {
+        return $fs->create_file_from_string($filerecord, $body);
+    } catch (Throwable $e) {
+        unset($e);
+        $failedrequests[$failkey] = true;
+        return null;
+    }
+}
+
+/**
+ * Checks whether an IPv4 or IPv6 literal is a globally routable public IP (rejecting private, loopback, link-local,
+ * reserved, and IPv4-mapped private IPv6 addresses).
+ *
+ * @param string $ip Raw IP literal (without brackets).
+ * @return bool True only for globally routable public IPv4/IPv6 addresses.
+ */
+function videotrack_is_public_ip_address(string $ip): bool {
+    $ip = trim($ip, " \t\n\r\0\x0B[]");
+    if ($ip === '' || filter_var($ip, FILTER_VALIDATE_IP) === false) {
+        return false;
+    }
+
+    // Unwrap IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1 or ::ffff:7f00:1) before checking ranges.
+    $packed = @inet_pton($ip);
+    if (is_string($packed) && strlen($packed) === 16 && substr($packed, 0, 12) === str_repeat("\x00", 10) . "\xff\xff") {
+        $mappedv4 = inet_ntop(substr($packed, 12, 4));
+        if (!is_string($mappedv4)) {
+            return false;
+        }
+        $ip = $mappedv4;
+    }
+
+    return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+}
+
+/**
+ * Resolves a URL's hostname to a verified globally routable public IP for CURLOPT_RESOLVE pinning in preview.php.
+ *
+ * Prevents SSRF against internal container names (e.g. db, redis), nip.io domains, cloud metadata IPs, non-standard
+ * ports, and DNS-rebinding attacks even when Moodle's optional curlsecurityblockedhosts setting is unconfigured.
+ *
+ * @param string $url Validated HTTP/HTTPS URL.
+ * @param array|null $mockrecords Optional DNS records override for unit testing.
+ * @return array|null ['host' => string, 'port' => int, 'ip' => string] if all resolved IPs are public, else null.
+ */
+function videotrack_resolve_public_preview_endpoint(string $url, ?array $mockrecords = null): ?array {
+    $parts = parse_url(trim($url));
+    if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host']) || !empty($parts['user'])) {
+        return null;
+    }
+
+    $scheme = strtolower($parts['scheme']);
+    if (!in_array($scheme, ['http', 'https'], true)) {
+        return null;
+    }
+
+    $defaultport = ($scheme === 'https') ? 443 : 80;
+    $port = isset($parts['port']) ? (int)$parts['port'] : $defaultport;
+    if ($port !== $defaultport) {
+        return null;
+    }
+
+    $host = strtolower(trim((string)$parts['host'], '[]'));
+    if ($host === '' || $host === 'localhost' || substr($host, -10) === '.localhost' || substr($host, -6) === '.local') {
+        return null;
+    }
+
+    $helper = class_exists(\core\files\curl_security_helper::class)
+        ? new \core\files\curl_security_helper()
+        : null;
+    if ($helper !== null && $mockrecords === null && $helper->url_is_blocked($url)) {
+        return null;
+    }
+
+    if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+        if (!videotrack_is_public_ip_address($host)) {
+            return null;
+        }
+        $iphost = (strpos($host, ':') !== false) ? ('[' . $host . ']') : $host;
+        if ($helper !== null && $helper->url_is_blocked($scheme . '://' . $iphost . ':' . $port . '/')) {
+            return null;
+        }
+        return ['host' => $host, 'port' => $port, 'ip' => $host];
+    }
+
+    $ips = [];
+    if ($mockrecords !== null) {
+        $ips = $mockrecords;
+    } else {
+        $v4list = @gethostbynamel($host);
+        if (is_array($v4list)) {
+            foreach ($v4list as $v4) {
+                $ips[] = $v4;
+            }
+        }
+        if (function_exists('dns_get_record') && defined('DNS_AAAA')) {
+            $aaaarecords = @dns_get_record($host, DNS_AAAA);
+            if (is_array($aaaarecords)) {
+                foreach ($aaaarecords as $rec) {
+                    if (!empty($rec['ipv6']) && is_string($rec['ipv6'])) {
+                        $ips[] = $rec['ipv6'];
+                    }
+                }
+            }
+        }
+    }
+
+    $ips = array_values(array_unique(array_filter($ips, 'is_string')));
+    if (empty($ips)) {
+        return null;
+    }
+
+    foreach ($ips as $candidateip) {
+        if (!videotrack_is_public_ip_address($candidateip)) {
+            return null;
+        }
+        $iphost = (strpos($candidateip, ':') !== false) ? ('[' . $candidateip . ']') : $candidateip;
+        if ($helper !== null && $helper->url_is_blocked($scheme . '://' . $iphost . ':' . $port . '/')) {
+            return null;
+        }
+    }
+
+    return [
+        'host' => $host,
+        'port' => $port,
+        'ip' => $ips[0],
+    ];
+}
+
+/**
+ * Checks whether the initial bytes (starting at offset 0) match a supported video container signature
+ * (ISO BMFF MP4/MOV, EBML WebM/Matroska, or Ogg).
+ *
+ * @param string $bytes Leading bytes of the media stream from byte offset 0.
+ * @return bool True if recognized binary video container header.
+ */
+function videotrack_has_valid_video_container_header(string $bytes): bool {
+    if (strlen($bytes) < 12) {
+        return false;
+    }
+    // EBML header (WebM / Matroska): 0x1A 0x45 0xDF 0xA3.
+    if (substr($bytes, 0, 4) === "\x1A\x45\xDF\xA3") {
+        return true;
+    }
+    // Ogg container: "OggS".
+    if (substr($bytes, 0, 4) === 'OggS') {
+        return true;
+    }
+    // ISO Base Media File Format (MP4 / M4V / MOV): standard top-level atom at offset 4..8.
+    $boxtype = substr($bytes, 4, 4);
+    $allowedboxes = ['ftyp', 'moov', 'mdat', 'free', 'skip', 'wide', 'pnot', 'styp'];
+    return in_array($boxtype, $allowedboxes, true);
+}
+
+/**
+ * Validates whether an activity URL is a direct external video suitable for the bounded preview.php range proxy.
+ *
+ * Enforces HTTP/HTTPS on standard ports (80/443) without credentials, direct video extension (.mp4/.webm/.ogg/.mov),
+ * non-YouTube/non-Drive host, and private/loopback host rejection.
+ *
+ * @param string $url Candidate external video URL.
+ * @param bool $checknetwork True to also verify public DNS resolution and curl_security_helper.
+ * @return string Sanitized URL if eligible and unblocked, or empty string otherwise.
+ */
+function videotrack_validate_preview_video_url(string $url, bool $checknetwork = false): string {
+    $clean = videotrack_sanitize_video_url($url);
+    if ($clean === '' || videotrack_is_gdrive_url($clean) || videotrack_extract_youtube_id($clean) !== '') {
+        return '';
+    }
+    if (preg_match('/[.](mp4|webm|ogg|mov)($|[?])/i', $clean) !== 1) {
+        return '';
+    }
+    $parts = parse_url($clean);
+    $scheme = strtolower((string)($parts['scheme'] ?? ''));
+    $defaultport = ($scheme === 'https') ? 443 : 80;
+    if (!empty($parts['port']) && (int)$parts['port'] !== $defaultport) {
+        return '';
+    }
+    $host = strtolower(trim((string)($parts['host'] ?? ''), '[]'));
+    if ($host === '' || $host === 'localhost' || substr($host, -10) === '.localhost' || substr($host, -6) === '.local') {
+        return '';
+    }
+    if (filter_var($host, FILTER_VALIDATE_IP) !== false && !videotrack_is_public_ip_address($host)) {
+        return '';
+    }
+    if ($checknetwork && videotrack_resolve_public_preview_endpoint($clean) === null) {
+        return '';
+    }
+    return $clean;
+}
+
+/**
+ * Resolves thumbnail/preview media info for a videotrack instance to display inside popup cards.
+ *
+ * Serves either the locally uploaded video, a Moodle-cached YouTube/Drive thumbnail via pluginfile.php,
+ * or a bounded Moodle byte-range preview proxy URL (preview.php) for direct external MP4/WebM/HeyGen videos
+ * so course pages never initiate direct browser connections to third-party media servers (VTRK-PRIV-002).
+ *
+ * @param stdClass $vt Videotrack DB record.
+ * @param int $cmid Course module ID.
+ * @return array Array with keys 'thumbtype' ('image', 'video', or 'none') and 'thumburl'.
+ */
+function videotrack_resolve_subtile_thumb(stdClass $vt, int $cmid): array {
+    $url = videotrack_ensure_fresh_heygen_url($vt);
+
+    try {
+        $context = context_module::instance($cmid);
+        $fs = get_file_storage();
+
+        // 1. Locally uploaded Moodle video file.
+        if ($url === '') {
+            $files = $fs->get_area_files($context->id, 'mod_videotrack', 'video', 0, 'id DESC', false);
+            foreach ($files as $file) {
+                if (!$file->is_directory() && strpos($file->get_mimetype(), 'video/') === 0) {
+                    $fileurl = moodle_url::make_pluginfile_url(
+                        $file->get_contextid(),
+                        $file->get_component(),
+                        $file->get_filearea(),
+                        $file->get_itemid(),
+                        $file->get_filepath(),
+                        $file->get_filename()
+                    )->out(false);
+                    return [
+                        'thumbtype' => 'video',
+                        'thumburl' => $fileurl,
+                    ];
+                }
+            }
+            return ['thumbtype' => 'none', 'thumburl' => ''];
+        }
+
+        // 2. YouTube or Google Drive thumbnail cached locally on the Moodle server.
+        if (videotrack_resolve_external_thumbnail_source($url) !== '') {
+            $thumbfile = videotrack_sync_cached_thumbnail($url, $context);
+            if ($thumbfile) {
+                $thumburl = moodle_url::make_pluginfile_url(
+                    $thumbfile->get_contextid(),
+                    $thumbfile->get_component(),
+                    $thumbfile->get_filearea(),
+                    $thumbfile->get_itemid(),
+                    $thumbfile->get_filepath(),
+                    $thumbfile->get_filename()
+                )->out(false);
+                return [
+                    'thumbtype' => 'image',
+                    'thumburl' => $thumburl,
+                ];
+            }
+        }
+
+        // 3. Direct external MP4/WebM/HeyGen video served via Moodle's authenticated byte-range preview proxy.
+        if (videotrack_validate_preview_video_url($url) !== '') {
+            $previewurl = (new moodle_url('/mod/videotrack/preview.php', ['id' => $cmid]))->out(false);
+            return [
+                'thumbtype' => 'video',
+                'thumburl' => $previewurl,
+            ];
+        }
+    } catch (Throwable $e) {
+        unset($e);
     }
 
     return ['thumbtype' => 'none', 'thumburl' => ''];
@@ -400,7 +768,7 @@ function videotrack_extract_youtube_id(string $url): string {
 }
 
 /**
- * Checks whether a URL belongs strictly to an allowed HTTPS HeyGen host.
+ * Checks whether a URL belongs strictly to an allowed HTTPS HeyGen share/page host.
  *
  * @param string $url The URL to validate.
  * @return bool True if the URL uses HTTPS and its host is on the allowlist.
@@ -415,9 +783,188 @@ function videotrack_is_allowed_heygen_url(string $url): bool {
     return !empty($parts['scheme'])
         && strtolower($parts['scheme']) === 'https'
         && empty($parts['user'])
+        && empty($parts['pass'])
         && (empty($parts['port']) || (int)$parts['port'] === 443)
         && !empty($parts['host'])
         && in_array(strtolower($parts['host']), $allowed, true);
+}
+
+/**
+ * Checks whether a URL points strictly to an allowlisted public HTTPS HeyGen CDN MP4 stream.
+ *
+ * Only resource2.heygen.ai / resource.heygen.ai serve directly playable public MP4 streams;
+ * files2.heygen.ai embeds obfuscated CloudFront signatures in SSR HTML that fail with HTTP 403.
+ *
+ * @param string $url Candidate MP4 URL.
+ * @return bool True if validated HTTPS HeyGen public CDN MP4 URL.
+ */
+function videotrack_is_heygen_cdn_url(string $url): bool {
+    $sanitized = videotrack_sanitize_video_url($url);
+    if ($sanitized === '') {
+        return false;
+    }
+    $parts = parse_url($sanitized);
+    if (!is_array($parts)) {
+        return false;
+    }
+
+    $allowedhosts = [
+        'resource2.heygen.ai',
+        'resource.heygen.ai',
+    ];
+    $path = strtolower((string)($parts['path'] ?? ''));
+
+    return !empty($parts['scheme'])
+        && strtolower($parts['scheme']) === 'https'
+        && empty($parts['user'])
+        && empty($parts['pass'])
+        && (empty($parts['port']) || (int)$parts['port'] === 443)
+        && !empty($parts['host'])
+        && in_array(strtolower($parts['host']), $allowedhosts, true)
+        && substr($path, -4) === '.mp4';
+}
+
+/**
+ * Checks whether a URL points to HeyGen's obfuscated files2.heygen.ai / files.heygen.ai bucket so saved rows can self-heal.
+ *
+ * @param string $url Candidate URL.
+ * @return bool True if HTTPS files2.heygen.ai or files.heygen.ai MP4 URL.
+ */
+function videotrack_is_obfuscated_heygen_files_url(string $url): bool {
+    $sanitized = videotrack_sanitize_video_url($url);
+    if ($sanitized === '') {
+        return false;
+    }
+    $parts = parse_url($sanitized);
+    if (!is_array($parts)) {
+        return false;
+    }
+    $path = strtolower((string)($parts['path'] ?? ''));
+
+    return !empty($parts['scheme'])
+        && strtolower($parts['scheme']) === 'https'
+        && empty($parts['user'])
+        && empty($parts['pass'])
+        && (empty($parts['port']) || (int)$parts['port'] === 443)
+        && !empty($parts['host'])
+        && in_array(strtolower($parts['host']), ['files2.heygen.ai', 'files.heygen.ai'], true)
+        && substr($path, -4) === '.mp4';
+}
+
+/**
+ * Strips CloudFront/S3 attachment and signature query parameters from a public resource2.heygen.ai MP4 URL.
+ *
+ * HeyGen SSR embeds temporary attachment/signature query strings on resource2.heygen.ai transcode URLs,
+ * whereas the bare HTTPS path on resource2.heygen.ai is publicly streamable (HTTP 206) and never expires.
+ *
+ * @param string $url Validated HeyGen CDN MP4 URL.
+ * @return string Canonical clean HTTPS MP4 URL, or empty string if invalid.
+ */
+function videotrack_canonicalize_heygen_cdn_mp4_url(string $url): string {
+    $sanitized = videotrack_sanitize_video_url($url);
+    if ($sanitized === '' || !videotrack_is_heygen_cdn_url($sanitized)) {
+        return '';
+    }
+
+    $parts = parse_url($sanitized);
+    if (!is_array($parts) || empty($parts['host']) || empty($parts['path'])) {
+        return '';
+    }
+
+    if (empty($parts['query'])) {
+        return $sanitized;
+    }
+
+    parse_str((string)$parts['query'], $queryparams);
+    $transientkeys = [
+        'Expires',
+        'Signature',
+        'Key-Pair-Id',
+        'Policy',
+        'response-content-disposition',
+        'X-Amz-Signature',
+        'X-Amz-Expires',
+    ];
+    foreach ($transientkeys as $tkey) {
+        if (array_key_exists($tkey, $queryparams)) {
+            return 'https://' . strtolower((string)$parts['host']) . $parts['path'];
+        }
+    }
+
+    return $sanitized;
+}
+
+/**
+ * Extracts a 32-character hexadecimal HeyGen video ID from an allowlisted HeyGen page or CDN MP4 URL.
+ *
+ * @param string $url HeyGen share/video/embed page URL or HeyGen CDN MP4 URL.
+ * @return string Lowercase 32-character hex video ID, or empty string if not present.
+ */
+function videotrack_extract_heygen_video_id(string $url): string {
+    $trimmed = trim($url);
+    if ($trimmed === '') {
+        return '';
+    }
+    $path = trim((string)parse_url($trimmed, PHP_URL_PATH), '/');
+    if ($path === '') {
+        return '';
+    }
+    $segments = explode('/', $path);
+    $lastsegment = (string)end($segments);
+
+    if (videotrack_is_heygen_cdn_url($trimmed)) {
+        if (preg_match('#(?:^|/)video/(?:transcode/)?([a-f0-9]{32})(?:/|$)#i', $path, $m) === 1) {
+            return strtolower($m[1]);
+        }
+        if (preg_match('/(?:^|[-_])([a-f0-9]{32})\.mp4$/i', $lastsegment, $m) === 1) {
+            return strtolower($m[1]);
+        }
+        return '';
+    }
+
+    if (videotrack_is_obfuscated_heygen_files_url($trimmed)) {
+        if (preg_match('/(?:^|[-_])([a-f0-9]{32})\.mp4$/i', $lastsegment, $m) === 1) {
+            return strtolower($m[1]);
+        }
+        return '';
+    }
+
+    if (videotrack_is_allowed_heygen_url($trimmed)) {
+        if (preg_match('/(?:^|-)([a-f0-9]{32})$/i', $lastsegment, $m) === 1) {
+            return strtolower($m[1]);
+        }
+    }
+
+    return '';
+}
+
+/**
+ * Parses an ISO-8601 duration string (e.g. PT1M16S or PT1H2M3.5S) into whole seconds.
+ *
+ * @param string $isoduration Raw ISO-8601 duration string.
+ * @return int Positive duration in whole seconds, or 0 if invalid.
+ */
+function videotrack_parse_iso8601_duration(string $isoduration): int {
+    $raw = trim($isoduration);
+    if (
+        $raw === ''
+        || preg_match('/^P(?:(\d+)D)?T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/i', $raw, $m) !== 1
+    ) {
+        return 0;
+    }
+    $haspart = ($m[1] ?? '') !== '' || ($m[2] ?? '') !== '' || ($m[3] ?? '') !== '' || ($m[4] ?? '') !== '';
+    if (!$haspart) {
+        return 0;
+    }
+    $days = (int)($m[1] ?? 0);
+    $hours = (int)($m[2] ?? 0);
+    $minutes = (int)($m[3] ?? 0);
+    $seconds = isset($m[4]) && $m[4] !== '' ? (float)$m[4] : 0.0;
+    $total = ($days * 86400) + ($hours * 3600) + ($minutes * 60) + $seconds;
+    if (!is_finite($total) || $total <= 0.0 || $total > 86400.0) {
+        return 0;
+    }
+    return max(1, (int)floor($total));
 }
 
 /**
@@ -438,6 +985,253 @@ function videotrack_is_gdrive_url(string $url): bool {
         && (empty($parts['port']) || (int)$parts['port'] === 443)
         && !empty($parts['host'])
         && strtolower($parts['host']) === 'drive.google.com';
+}
+
+/**
+ * Resolves a human-readable external provider label for the external-media privacy notice (VTRK-PRIV-002).
+ *
+ * @param string $videourl Sanitized external video URL.
+ * @param bool $isyoutube Whether the URL resolves to YouTube.
+ * @param bool $isgdrive Whether the URL resolves to Google Drive.
+ * @return string Provider display name and host, or empty string if local.
+ */
+function videotrack_resolve_external_provider_label(string $videourl, bool $isyoutube, bool $isgdrive): string {
+    if ($isyoutube) {
+        return 'YouTube (youtube.com)';
+    }
+    if ($isgdrive) {
+        return 'Google Drive (drive.google.com)';
+    }
+    $host = strtolower((string)parse_url($videourl, PHP_URL_HOST));
+    return $host;
+}
+
+/**
+ * Resolves the canonical lowercase host key used to store per-student external-media consent preferences.
+ *
+ * @param string $videourl Sanitized external video URL.
+ * @param bool $isyoutube Whether the URL resolves to YouTube.
+ * @param bool $isgdrive Whether the URL resolves to Google Drive.
+ * @return string Validated host key (e.g. youtube.com), or empty string if local/invalid.
+ */
+function videotrack_resolve_external_provider_key(string $videourl, bool $isyoutube, bool $isgdrive): string {
+    if ($isyoutube) {
+        return 'youtube.com';
+    }
+    if ($isgdrive) {
+        return 'drive.google.com';
+    }
+    $host = strtolower(trim((string)parse_url($videourl, PHP_URL_HOST), '[]'));
+    if ($host !== '' && preg_match('/^[a-z0-9.:-]+$/', $host) === 1 && strlen($host) <= 128) {
+        return $host;
+    }
+    return '';
+}
+
+/**
+ * Checks whether a student has previously chosen "Don't show again" for a given external video provider host.
+ *
+ * @param int $userid User ID.
+ * @param string $providerkey Canonical provider host key from videotrack_resolve_external_provider_key().
+ * @return bool True if user saved consent for this provider.
+ */
+function videotrack_has_external_media_consent(int $userid, string $providerkey): bool {
+    if ($userid <= 0 || $providerkey === '' || isguestuser($userid)) {
+        return false;
+    }
+    $raw = (string)get_user_preferences('mod_videotrack_external_consent', '', $userid);
+    if ($raw === '') {
+        return false;
+    }
+    $items = array_filter(array_map('trim', explode(',', $raw)), 'strlen');
+    return in_array($providerkey, $items, true);
+}
+
+/**
+ * Records a student's "Don't show again" choice for an external video provider in Moodle user preferences.
+ *
+ * @param int $userid User ID.
+ * @param string $providerkey Canonical provider host key.
+ * @return bool True if saved.
+ */
+function videotrack_record_external_media_consent(int $userid, string $providerkey): bool {
+    if ($userid <= 0 || $providerkey === '' || isguestuser($userid)) {
+        return false;
+    }
+    if (preg_match('/^[a-z0-9.:-]+$/', $providerkey) !== 1 || strlen($providerkey) > 128) {
+        return false;
+    }
+    $raw = (string)get_user_preferences('mod_videotrack_external_consent', '', $userid);
+    $items = array_values(array_unique(array_filter(array_map('trim', explode(',', $raw)), 'strlen')));
+    if (!in_array($providerkey, $items, true)) {
+        $items[] = $providerkey;
+    }
+    // Cap list length so stored CSV always fits cleanly inside Moodle's user_preferences.value column.
+    while (count($items) > 35 || strlen(implode(',', $items)) > 1000) {
+        array_shift($items);
+    }
+    set_user_preference('mod_videotrack_external_consent', implode(',', $items), $userid);
+    return true;
+}
+
+/**
+ * Declares user preferences owned by mod_videotrack.
+ *
+ * @return array User preference definitions.
+ */
+function mod_videotrack_user_preferences(): array {
+    return [
+        'mod_videotrack_external_consent' => [
+            'type' => PARAM_TEXT,
+            'null' => NULL_ALLOWED,
+            'default' => '',
+        ],
+    ];
+}
+
+/**
+ * Returns true when an activity serves a locally uploaded Moodle video file from the module file area.
+ *
+ * @param stdClass $videotrack Activity record.
+ * @param int $contextid Module context ID.
+ * @return bool True if backed by a stored local video file.
+ */
+function videotrack_uses_local_video_file(stdClass $videotrack, int $contextid): bool {
+    if (trim((string)($videotrack->videourl ?? '')) !== '' || !empty($videotrack->isgdrive)) {
+        return false;
+    }
+    $fs = get_file_storage();
+    $files = $fs->get_area_files($contextid, 'mod_videotrack', 'video', 0, 'sortorder', false);
+    foreach ($files as $file) {
+        if (!$file->is_directory() && strpos($file->get_mimetype(), 'video/') === 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Resolves the authoritative server-known video duration in seconds for an activity.
+ *
+ * @param stdClass $videotrack Activity record (including manualtime and videourl).
+ * @param int $contextid Module context ID.
+ * @return int Duration in whole seconds (> 0), or 0 if unknown.
+ */
+function videotrack_resolve_authoritative_duration(stdClass $videotrack, int $contextid): int {
+    $duration = isset($videotrack->manualtime) ? (int)$videotrack->manualtime : 0;
+    if ($duration <= 0 && trim((string)($videotrack->videourl ?? '')) === '') {
+        $duration = videotrack_detect_local_video_duration($contextid);
+    }
+    return max(0, $duration);
+}
+
+/**
+ * Mints a server-tracked playback session when the player view is initialized (GHSA-737q-wff7-99cp / VTRK-SEC-001).
+ *
+ * @param stdClass $videotrack Activity record.
+ * @param context_module $context Module context.
+ * @param int $userid Viewing user ID.
+ * @param stdClass|null $progress Existing videotrack_progress record, if any.
+ * @param int|null $now Optional timestamp override for testing.
+ * @return string Cryptographic session key for mod_videotrack_issue_playback_token.
+ */
+function videotrack_create_playback_session(
+    stdClass $videotrack,
+    context_module $context,
+    int $userid,
+    ?stdClass $progress = null,
+    ?int $now = null
+): string {
+    global $DB;
+
+    $now = $now ?? time();
+    $duration = videotrack_resolve_authoritative_duration($videotrack, $context->id);
+    $prevpercent = $progress ? (int)$progress->highestpercent : 0;
+    $anchor = ($progress && isset($progress->highesttime)) ? max(0, (int)$progress->highesttime) : 0;
+    if ($anchor === 0 && $prevpercent > 0 && $duration > 0) {
+        $anchor = (int)floor(($prevpercent / 100.0) * $duration);
+    }
+
+    // Prune stale sessions older than 12 hours for this user/activity.
+    $DB->delete_records_select(
+        'videotrack_sessions',
+        'videotrackid = :videotrackid AND userid = :userid AND timemodified < :cutoff',
+        [
+            'videotrackid' => $videotrack->id,
+            'userid' => $userid,
+            'cutoff' => $now - 43200,
+        ]
+    );
+
+    // Carry forward verified local stream proof within the current video version so browser HTTP cache reloads work seamlessly.
+    $existing = array_values($DB->get_records(
+        'videotrack_sessions',
+        ['videotrackid' => $videotrack->id, 'userid' => $userid],
+        'id DESC'
+    ));
+    $streamedat = 0;
+    $vttimemodified = isset($videotrack->timemodified) ? (int)$videotrack->timemodified : 0;
+    foreach ($existing as $idx => $oldsession) {
+        if ($streamedat === 0 && (int)$oldsession->streamedat >= max(1, $vttimemodified)) {
+            $streamedat = (int)$oldsession->streamedat;
+        }
+        // Keep at most 4 prior recent sessions (e.g. open tabs) per user/activity.
+        if ($idx >= 4) {
+            $DB->delete_records('videotrack_sessions', ['id' => $oldsession->id]);
+        }
+    }
+
+    $sessionkey = bin2hex(random_bytes(24));
+    $record = (object) [
+        'videotrackid' => (int)$videotrack->id,
+        'userid' => $userid,
+        'sessionkey' => $sessionkey,
+        'anchorposition' => $anchor,
+        'verifiedposition' => $anchor,
+        'clockanchorpos' => $anchor,
+        'clockanchortime' => 0,
+        'activegrant' => null,
+        'grantposition' => $anchor,
+        'prevgrant' => null,
+        'prevgrantposition' => $anchor,
+        'grantexpires' => 0,
+        'lasttokenat' => 0,
+        'lastgrantspan' => 0,
+        'streamedat' => $streamedat,
+        'timecreated' => $now,
+        'timemodified' => $now,
+    ];
+    $DB->insert_record('videotrack_sessions', $record);
+
+    return $sessionkey;
+}
+
+/**
+ * Records server-side evidence that a user streamed the local video file via pluginfile.php.
+ *
+ * @param int $videotrackid Videotrack instance ID.
+ * @param int $userid Authenticated user ID.
+ * @param int|null $now Optional timestamp override for testing.
+ * @return void
+ */
+function videotrack_record_local_video_stream(int $videotrackid, int $userid, ?int $now = null): void {
+    global $DB;
+
+    if ($videotrackid <= 0 || $userid <= 0) {
+        return;
+    }
+
+    $now = $now ?? time();
+    $sessions = $DB->get_records('videotrack_sessions', [
+        'videotrackid' => $videotrackid,
+        'userid' => $userid,
+    ]);
+
+    foreach ($sessions as $session) {
+        $session->streamedat = $now;
+        $session->timemodified = max((int)$session->timemodified, $now);
+        $DB->update_record('videotrack_sessions', $session);
+    }
 }
 
 /**
@@ -512,6 +1306,442 @@ function videotrack_handle_view_progress(
 }
 
 /**
+ * Normalizes SSR HTML/JSON escaping in a HeyGen page response so embedded media URLs and fields parse reliably.
+ *
+ * @param string $content Raw HTML response body.
+ * @return string Normalized content string.
+ */
+function videotrack_normalize_heygen_html_payload(string $content): string {
+    $normalized = preg_replace('/\x5c+u0026/i', '&', $content);
+    $normalized = preg_replace('/\x5c+u003d/i', '=', (string)$normalized);
+    return str_replace(
+        ['\\\\/', '\\/', '\\"', "\\'", '&amp;'],
+        ['/', '/', '"', "'", '&'],
+        (string)$normalized
+    );
+}
+
+/**
+ * Extracts the best matching public HeyGen CDN MP4 URL (resource2.heygen.ai) from a HeyGen HTML/SSR payload.
+ *
+ * Ignores obfuscated files2.heygen.ai SSR URLs (which fail with HTTP 403 outside HeyGen's JS runtime),
+ * strips transient CloudFront download/signature query parameters to produce permanent clean MP4 URLs,
+ * and prioritizes 1080p/caption streams matching the requested 32-hex HeyGen video ID.
+ *
+ * @param string $content Raw HTML payload from app.heygen.com.
+ * @param string $sourceurl Original app.heygen.com URL.
+ * @return string Validated clean HTTPS HeyGen CDN MP4 URL, or empty string if none found.
+ */
+function videotrack_parse_heygen_mp4_from_html(string $content, string $sourceurl = ''): string {
+    if ($content === '') {
+        return '';
+    }
+
+    $normalized = videotrack_normalize_heygen_html_payload($content);
+    $rawcandidates = [];
+
+    if (
+        preg_match_all(
+            '#\x22(https://(?:resource2|resource)[.]heygen[.]ai/[^\x22\x5c<>\s?]+?[.]mp4(?:[?][^\x22\x5c<>\s]*)?)\x22#i',
+            $normalized,
+            $quotedmatches
+        )
+    ) {
+        foreach ($quotedmatches[1] as $item) {
+            $rawcandidates[] = $item;
+        }
+    }
+
+    if (
+        preg_match_all(
+            '#https://(?:resource2|resource)[.]heygen[.]ai/[^\x22\x27\x5c<>\s?]+?[.]mp4(?:[?][^\x22\x27\x5c<>\s]*)?#i',
+            $normalized,
+            $generalmatches
+        )
+    ) {
+        foreach ($generalmatches[0] as $item) {
+            $rawcandidates[] = $item;
+        }
+    }
+
+    if (empty($rawcandidates)) {
+        return '';
+    }
+
+    $valid = [];
+    foreach ($rawcandidates as $candidate) {
+        $trimmed = rtrim($candidate, '\\');
+        $canonical = videotrack_canonicalize_heygen_cdn_mp4_url($trimmed);
+        if ($canonical !== '' && !in_array($canonical, $valid, true)) {
+            $valid[] = $canonical;
+        }
+    }
+
+    if (empty($valid)) {
+        return '';
+    }
+
+    $targetid = videotrack_extract_heygen_video_id($sourceurl);
+    $pool = [];
+    if ($targetid !== '') {
+        foreach ($valid as $candidateurl) {
+            $urlpath = strtolower((string)parse_url($candidateurl, PHP_URL_PATH));
+            if (strpos($urlpath, $targetid) !== false) {
+                $pool[] = $candidateurl;
+            }
+        }
+    }
+    if (empty($pool)) {
+        $pool = $valid;
+    }
+
+    $besturl = $pool[0];
+    $bestscore = -1;
+    foreach ($pool as $idx => $candidateurl) {
+        $lowerpath = strtolower((string)parse_url($candidateurl, PHP_URL_PATH));
+        $score = 100 - min(99, $idx);
+        if (strpos($lowerpath, '1920x1080') !== false || strpos($lowerpath, '1080x1920') !== false) {
+            $score += 400;
+        } else if (strpos($lowerpath, '1080') !== false) {
+            $score += 300;
+        } else if (strpos($lowerpath, '1280x720') !== false || strpos($lowerpath, '720x1280') !== false) {
+            $score += 200;
+        }
+        if (strpos($lowerpath, '_caption.mp4') !== false) {
+            $score += 150;
+        }
+        if ($score > $bestscore) {
+            $bestscore = $score;
+            $besturl = $candidateurl;
+        }
+    }
+
+    return $besturl;
+}
+
+/**
+ * Extracts the video duration in whole seconds from a HeyGen HTML/SSR payload (JSON-LD VideoObject or SSR JSON).
+ *
+ * @param string $content Raw HTML payload from app.heygen.com.
+ * @return int Positive duration in whole seconds, or 0 if not present.
+ */
+function videotrack_parse_heygen_duration_from_html(string $content): int {
+    if ($content === '') {
+        return 0;
+    }
+
+    // 1. Structured Schema.org JSON-LD (<script type="application/ld+json"> VideoObject.duration).
+    if (
+        preg_match_all(
+            '#<script\b[^>]*\btype=[\x22\x27]application/ld\+json[\x22\x27][^>]*>(.*?)</script>#is',
+            $content,
+            $ldmatches
+        )
+    ) {
+        foreach ($ldmatches[1] as $rawjson) {
+            $decoded = json_decode(trim($rawjson), true);
+            if (!is_array($decoded)) {
+                continue;
+            }
+            $nodes = isset($decoded[0]) ? $decoded : [$decoded];
+            if (isset($decoded['@graph']) && is_array($decoded['@graph'])) {
+                $nodes = array_merge($nodes, $decoded['@graph']);
+            }
+            foreach ($nodes as $node) {
+                if (is_array($node) && !empty($node['duration']) && is_string($node['duration'])) {
+                    $parsed = videotrack_parse_iso8601_duration($node['duration']);
+                    if ($parsed > 0) {
+                        return $parsed;
+                    }
+                }
+            }
+        }
+    }
+
+    $normalized = videotrack_normalize_heygen_html_payload($content);
+
+    // 2. Fallback ISO-8601 duration attribute in SSR payload.
+    if (preg_match('/\x22duration\x22\s*:\s*\x22(P(?:\d+D)?T[0-9HMS.]+)\x22/i', $normalized, $isomatch) === 1) {
+        $parsed = videotrack_parse_iso8601_duration($isomatch[1]);
+        if ($parsed > 0) {
+            return $parsed;
+        }
+    }
+
+    // 3. Fallback numeric duration (seconds) in SSR video metadata JSON.
+    if (preg_match('/\x22(?:video_duration|duration)\x22\s*:\s*([0-9]+(?:\.[0-9]+)?)(?=[,\}\s])/', $normalized, $nummatch) === 1) {
+        $val = (float)$nummatch[1];
+        if (is_finite($val) && $val > 0.0 && $val <= 86400.0) {
+            return max(1, (int)floor($val));
+        }
+    }
+
+    return 0;
+}
+
+/**
+ * Parses the moov/mvhd duration from an in-memory ISO BMFF (MP4/M4V/MOV) binary prefix buffer.
+ *
+ * @param string $buffer Leading binary bytes of an MP4 stream.
+ * @return int Duration in whole seconds, or 0 if not present in the buffer.
+ */
+function videotrack_parse_mp4_duration_from_bytes(string $buffer): int {
+    $length = strlen($buffer);
+    $offset = 0;
+    $maxboxes = 64;
+
+    for ($i = 0; $i < $maxboxes && ($offset + 8) <= $length; $i++) {
+        $unpacked = unpack('Nsize/a4type', substr($buffer, $offset, 8));
+        $boxsize = (int)$unpacked['size'];
+        $boxtype = $unpacked['type'];
+        $headersize = 8;
+
+        if ($boxsize === 1) {
+            if (($offset + 16) > $length) {
+                return 0;
+            }
+            $boxsize = (int)unpack('Jsize', substr($buffer, $offset + 8, 8))['size'];
+            $headersize = 16;
+        } else if ($boxsize === 0) {
+            $boxsize = $length - $offset;
+        }
+
+        if ($boxsize < $headersize) {
+            return 0;
+        }
+
+        if ($boxtype === 'moov') {
+            $moovend = min($length, $offset + $boxsize);
+            $childoffset = $offset + $headersize;
+            for ($j = 0; $j < $maxboxes && ($childoffset + 8) <= $moovend; $j++) {
+                $cunpacked = unpack('Nsize/a4type', substr($buffer, $childoffset, 8));
+                $csize = (int)$cunpacked['size'];
+                $ctype = $cunpacked['type'];
+                $cheadersize = 8;
+
+                if ($csize === 1) {
+                    if (($childoffset + 16) > $moovend) {
+                        return 0;
+                    }
+                    $csize = (int)unpack('Jsize', substr($buffer, $childoffset + 8, 8))['size'];
+                    $cheadersize = 16;
+                } else if ($csize === 0) {
+                    $csize = $moovend - $childoffset;
+                }
+
+                if ($csize < $cheadersize || ($childoffset + $csize) > $moovend) {
+                    return 0;
+                }
+
+                if ($ctype === 'mvhd') {
+                    $payloadlen = min(32, $csize - $cheadersize);
+                    if ($payloadlen < 20) {
+                        return 0;
+                    }
+                    $payload = substr($buffer, $childoffset + $cheadersize, $payloadlen);
+                    $version = ord($payload[0]);
+                    if ($version === 0) {
+                        $fields = unpack('Ntimescale/Nduration', substr($payload, 12, 8));
+                    } else if ($version === 1 && strlen($payload) >= 32) {
+                        $fields = unpack('Ntimescale/Jduration', substr($payload, 20, 12));
+                    } else {
+                        return 0;
+                    }
+                    $timescale = (int)$fields['timescale'];
+                    $rawduration = (int)$fields['duration'];
+                    if ($timescale > 0 && $rawduration > 0) {
+                        return max(1, (int)round($rawduration / $timescale));
+                    }
+                    return 0;
+                }
+
+                $childoffset += $csize;
+            }
+            return 0;
+        }
+
+        if (($offset + $boxsize) > $length) {
+            return 0;
+        }
+        $offset += $boxsize;
+    }
+
+    return 0;
+}
+
+/**
+ * Probes the moov/mvhd duration from the leading 256 KB of a validated HeyGen CDN MP4 stream.
+ *
+ * Used only as a server-side fallback for legacy HeyGen pages that omit JSON-LD duration metadata.
+ *
+ * @param string $mp4url Validated HTTPS HeyGen CDN MP4 URL.
+ * @return int Detected duration in whole seconds, or 0 if unavailable.
+ */
+function videotrack_probe_heygen_mp4_header_duration(string $mp4url): int {
+    global $CFG;
+
+    if (!videotrack_is_heygen_cdn_url($mp4url) || (defined('PHPUNIT_TEST') && PHPUNIT_TEST)) {
+        return 0;
+    }
+
+    $endpoint = videotrack_resolve_public_preview_endpoint($mp4url);
+    if ($endpoint === null) {
+        return 0;
+    }
+
+    require_once($CFG->libdir . '/filelib.php');
+    $maxbytes = 262144;
+    $buffer = '';
+    $curl = new curl();
+    $curl->resetHeader();
+    $curl->setHeader(['Range: bytes=0-' . ($maxbytes - 1)]);
+    $curlopts = [
+        'CURLOPT_USERAGENT' => 'MoodleVideoTrackDurationProbe/1.0',
+        'CURLOPT_SSL_VERIFYPEER' => true,
+        'CURLOPT_SSL_VERIFYHOST' => 2,
+        'CURLOPT_TIMEOUT' => 5,
+        'CURLOPT_CONNECTTIMEOUT' => 3,
+        'CURLOPT_FOLLOWLOCATION' => false,
+        'CURLOPT_MAXREDIRS' => 0,
+        'CURLOPT_WRITEFUNCTION' => static function ($ch, string $chunk) use (&$buffer, $maxbytes): int {
+            unset($ch);
+            $remaining = $maxbytes - strlen($buffer);
+            if ($remaining <= 0) {
+                return 0;
+            }
+            if (strlen($chunk) > $remaining) {
+                $buffer .= substr($chunk, 0, $remaining);
+                return 0;
+            }
+            $buffer .= $chunk;
+            return strlen($chunk);
+        },
+    ];
+    if (empty($CFG->proxyhost) && filter_var($endpoint['host'], FILTER_VALIDATE_IP) === false) {
+        $pinnedip = (strpos($endpoint['ip'], ':') !== false) ? ('[' . $endpoint['ip'] . ']') : $endpoint['ip'];
+        $curlopts['CURLOPT_RESOLVE'] = [$endpoint['host'] . ':' . $endpoint['port'] . ':' . $pinnedip];
+    }
+    $curl->setopt($curlopts);
+    $curl->get($mp4url);
+
+    if (strlen($buffer) < 32 || !videotrack_has_valid_video_container_header($buffer)) {
+        return 0;
+    }
+
+    return videotrack_parse_mp4_duration_from_bytes($buffer);
+}
+
+/**
+ * Fetches an allowlisted HeyGen video/share page and extracts both its direct CDN MP4 URL and duration.
+ *
+ * Enforces strict HTTPS host validation (app.heygen.com), TLS peer verification, public-IP DNS pinning,
+ * at most one same-host HTTPS redirect, and exact HeyGen CDN MP4 host validation.
+ *
+ * @param string $url Allowlisted HeyGen page URL.
+ * @param curl|null $curlclient Optional curl client override for offline unit testing.
+ * @return array ['mp4url' => string, 'duration' => int]
+ */
+function videotrack_extract_heygen_metadata(string $url, ?curl $curlclient = null): array {
+    global $CFG;
+    static $requestcache = [];
+
+    if (!videotrack_is_allowed_heygen_url($url)) {
+        return ['mp4url' => $url, 'duration' => 0];
+    }
+
+    if ($curlclient === null && isset($requestcache[$url])) {
+        return $requestcache[$url];
+    }
+
+    // Prevent live outbound network calls during automated PHPUnit runs unless a mock curl client is injected.
+    if ($curlclient === null && defined('PHPUNIT_TEST') && PHPUNIT_TEST) {
+        return ['mp4url' => $url, 'duration' => 0];
+    }
+
+    require_once($CFG->libdir . '/filelib.php');
+
+    $currenturl = trim($url);
+    $content = '';
+
+    for ($hop = 0; $hop <= 1; $hop++) {
+        $curlopts = [
+            'CURLOPT_USERAGENT' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' .
+                '(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'CURLOPT_SSL_VERIFYPEER' => true,
+            'CURLOPT_SSL_VERIFYHOST' => 2,
+            'CURLOPT_TIMEOUT' => 10,
+            'CURLOPT_CONNECTTIMEOUT' => 5,
+            'CURLOPT_FOLLOWLOCATION' => false,
+            'CURLOPT_MAXREDIRS' => 0,
+        ];
+
+        if ($curlclient === null) {
+            $endpoint = videotrack_resolve_public_preview_endpoint($currenturl);
+            if ($endpoint === null) {
+                $fallback = ['mp4url' => $url, 'duration' => 0];
+                $requestcache[$url] = $fallback;
+                return $fallback;
+            }
+            if (empty($CFG->proxyhost) && filter_var($endpoint['host'], FILTER_VALIDATE_IP) === false) {
+                $pinnedip = (strpos($endpoint['ip'], ':') !== false) ? ('[' . $endpoint['ip'] . ']') : $endpoint['ip'];
+                $curlopts['CURLOPT_RESOLVE'] = [$endpoint['host'] . ':' . $endpoint['port'] . ':' . $pinnedip];
+            }
+        }
+
+        $curl = $curlclient ?? new curl();
+        $curl->setopt($curlopts);
+        $body = $curl->get($currenturl);
+        $info = is_array($curl->get_info()) ? $curl->get_info() : [];
+        $httpcode = isset($info['http_code']) ? (int)$info['http_code'] : 200;
+
+        if ($hop === 0 && in_array($httpcode, [301, 302, 303, 307, 308], true)) {
+            $redirecturl = trim((string)($info['redirect_url'] ?? ''));
+            if ($redirecturl === '' && is_array($curl->getResponse())) {
+                foreach ($curl->getResponse() as $hname => $hval) {
+                    if (strtolower((string)$hname) === 'location' && is_string($hval)) {
+                        $redirecturl = trim($hval);
+                        break;
+                    }
+                }
+            }
+            if ($redirecturl !== '' && strpos($redirecturl, '/') === 0 && strpos($redirecturl, '//') !== 0) {
+                $redirecturl = 'https://app.heygen.com' . $redirecturl;
+            }
+            if ($redirecturl !== '' && videotrack_is_allowed_heygen_url($redirecturl)) {
+                $currenturl = $redirecturl;
+                continue;
+            }
+        }
+
+        $content = is_string($body) ? $body : '';
+        break;
+    }
+
+    // Cap scanned payload at 2 MB to avoid excessive regex work on unexpectedly large responses.
+    if (strlen($content) > 2097152) {
+        $content = substr($content, 0, 2097152);
+    }
+
+    $mp4url = videotrack_parse_heygen_mp4_from_html($content, $currenturl);
+    $duration = videotrack_parse_heygen_duration_from_html($content);
+
+    if ($duration <= 0 && $mp4url !== '' && $curlclient === null) {
+        $duration = videotrack_probe_heygen_mp4_header_duration($mp4url);
+    }
+
+    $result = [
+        'mp4url' => ($mp4url !== '') ? $mp4url : $url,
+        'duration' => $duration,
+    ];
+
+    if ($curlclient === null) {
+        $requestcache[$url] = $result;
+    }
+
+    return $result;
+}
+
+/**
  * Tries to extract a direct, public mp4 link from a HeyGen URL.
  *
  * @param string $url The original URL
@@ -523,45 +1753,121 @@ function videotrack_extract_heygen_url($url, ?curl $curlclient = null) {
         return $url;
     }
 
-    global $CFG;
-    require_once($CFG->libdir . '/filelib.php');
+    $meta = videotrack_extract_heygen_metadata($url, $curlclient);
+    return $meta['mp4url'];
+}
 
-    $curl = $curlclient ?? new curl();
-    $curl->setopt([
-        'CURLOPT_USERAGENT' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' .
-            '(KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
-        'CURLOPT_SSL_VERIFYPEER' => true,
-        'CURLOPT_SSL_VERIFYHOST' => 2,
-        'CURLOPT_TIMEOUT' => 10,
-        'CURLOPT_FOLLOWLOCATION' => false,
-        'CURLOPT_MAXREDIRS' => 0,
-    ]);
-    $content = $curl->get($url);
+/**
+ * Checks whether a signed HeyGen CDN MP4 URL (e.g. files2.heygen.ai CloudFront/S3 signature) is expired or near expiry.
+ *
+ * Legacy static HeyGen URLs without an expiration parameter (e.g. resource2.heygen.ai) never expire and return false.
+ *
+ * @param string $url Candidate HeyGen CDN MP4 URL.
+ * @param int|null $now Optional current Unix timestamp override for testing.
+ * @param int $leeway Refresh safety margin in seconds before hard expiration.
+ * @return bool True if signed and expired (or expiring within $leeway seconds).
+ */
+function videotrack_is_heygen_url_expired(string $url, ?int $now = null, int $leeway = 3600): bool {
+    if (!videotrack_is_heygen_cdn_url($url)) {
+        return false;
+    }
 
-    if (
-        is_string($content)
-        && preg_match_all('#https://resource2[.]heygen[.]ai/[^"\'<>\s]+?[.]mp4(?:[?][^"\'<>\s]*)?#i', $content, $matches)
-    ) {
-        foreach ($matches[0] as $candidate) {
-            $decoded = str_replace('\u0026', '&', $candidate);
-            $sanitized = videotrack_sanitize_video_url($decoded);
-            if ($sanitized === '') {
-                continue;
-            }
-            $parts = parse_url($sanitized);
-            if (
-                is_array($parts)
-                && strtolower($parts['scheme'] ?? '') === 'https'
-                && strtolower($parts['host'] ?? '') === 'resource2.heygen.ai'
-                && empty($parts['user'])
-                && (empty($parts['port']) || (int)$parts['port'] === 443)
-            ) {
-                return $sanitized;
-            }
+    $query = (string)parse_url($url, PHP_URL_QUERY);
+    if ($query === '') {
+        return false;
+    }
+
+    parse_str($query, $params);
+    $now = $now ?? time();
+    $margin = max(0, $leeway);
+
+    if (isset($params['Expires']) && is_scalar($params['Expires'])) {
+        $rawexp = trim((string)$params['Expires']);
+        if ($rawexp !== '' && ctype_digit($rawexp)) {
+            return $now >= ((int)$rawexp - $margin);
         }
     }
 
-    return $url;
+    if (
+        isset($params['X-Amz-Date'], $params['X-Amz-Expires'])
+        && is_scalar($params['X-Amz-Date'])
+        && is_scalar($params['X-Amz-Expires'])
+    ) {
+        $amzdate = \DateTimeImmutable::createFromFormat(
+            'Ymd\THis\Z',
+            trim((string)$params['X-Amz-Date']),
+            new \DateTimeZone('UTC')
+        );
+        $amzttl = trim((string)$params['X-Amz-Expires']);
+        if ($amzdate instanceof \DateTimeImmutable && $amzttl !== '' && ctype_digit($amzttl)) {
+            $expiresat = $amzdate->getTimestamp() + (int)$amzttl;
+            return $now >= ($expiresat - $margin);
+        }
+    }
+
+    return false;
+}
+
+/**
+ * Ensures a videotrack record's HeyGen URL is resolved to a fresh CDN MP4 stream, transparently refreshing expired
+ * CloudFront signatures from the canonical https://app.heygen.com/videos/{id} page when needed.
+ *
+ * Non-HeyGen URLs and unexpired HeyGen CDN URLs return immediately with zero network or database overhead.
+ *
+ * @param stdClass $videotrack Activity record (containing id, videourl, and optional manualtime).
+ * @param curl|null $curlclient Optional curl client override for unit testing.
+ * @param int|null $now Optional Unix timestamp override for unit testing.
+ * @return string Sanitized video URL (with refreshed HeyGen MP4 URL when applicable).
+ */
+function videotrack_ensure_fresh_heygen_url(
+    stdClass $videotrack,
+    ?curl $curlclient = null,
+    ?int $now = null
+): string {
+    global $DB;
+
+    $rawurl = html_entity_decode(trim((string)($videotrack->videourl ?? '')));
+    if ($rawurl === '') {
+        return '';
+    }
+    $clean = videotrack_sanitize_video_url($rawurl);
+    if ($clean === '') {
+        return '';
+    }
+
+    $pageurl = '';
+    if (videotrack_is_allowed_heygen_url($clean)) {
+        $pageurl = $clean;
+    } else if (
+        videotrack_is_obfuscated_heygen_files_url($clean)
+        || (videotrack_is_heygen_cdn_url($clean) && videotrack_is_heygen_url_expired($clean, $now))
+    ) {
+        $heygenid = videotrack_extract_heygen_video_id($clean);
+        if ($heygenid !== '') {
+            $pageurl = 'https://app.heygen.com/videos/' . $heygenid;
+        }
+    }
+
+    if ($pageurl === '') {
+        return $clean;
+    }
+
+    $meta = videotrack_extract_heygen_metadata($pageurl, $curlclient);
+    $freshmp4 = (string)($meta['mp4url'] ?? '');
+    if ($freshmp4 === '' || $freshmp4 === $pageurl || !videotrack_is_heygen_cdn_url($freshmp4)) {
+        return $clean;
+    }
+
+    $videotrack->videourl = $freshmp4;
+    if (!empty($videotrack->id)) {
+        $DB->set_field('videotrack', 'videourl', $freshmp4, ['id' => (int)$videotrack->id]);
+        if ((int)($videotrack->manualtime ?? 0) <= 0 && !empty($meta['duration']) && (int)$meta['duration'] > 0) {
+            $videotrack->manualtime = (int)$meta['duration'];
+            $DB->set_field('videotrack', 'manualtime', (int)$meta['duration'], ['id' => (int)$videotrack->id]);
+        }
+    }
+
+    return $freshmp4;
 }
 
 /**
@@ -609,17 +1915,27 @@ function videotrack_add_instance($videotrack, $mform = null) {
     $videotrack->focusmode = !empty($videotrack->focusmode) ? 1 : 0;
     $videotrack->accentcolor = videotrack_sanitize_accentcolor($videotrack->accentcolor ?? '');
     $videotrack->displaymode = isset($videotrack->displaymode) ? (int)$videotrack->displaymode : 0;
+    $videotrack->externalnotice = isset($videotrack->externalnotice) ? (!empty($videotrack->externalnotice) ? 1 : 0) : 1;
     $videotrack->targetpercent = isset($videotrack->targetpercent) ? (int)$videotrack->targetpercent : 0;
-
-    if (!empty($videotrack->videourl)) {
-        $videotrack->videourl = videotrack_process_video_url($videotrack->videourl);
-    }
 
     if (isset($videotrack->manualtime_h) || isset($videotrack->manualtime_m) || isset($videotrack->manualtime_s)) {
         $h = (int)($videotrack->manualtime_h ?? 0);
         $m = (int)($videotrack->manualtime_m ?? 0);
         $s = (int)($videotrack->manualtime_s ?? 0);
         $videotrack->manualtime = ($h * 3600) + ($m * 60) + $s;
+    }
+
+    if (!empty($videotrack->videourl)) {
+        $cleaninput = videotrack_sanitize_video_url((string)$videotrack->videourl);
+        if ($cleaninput !== '' && videotrack_is_allowed_heygen_url($cleaninput)) {
+            $heygenmeta = videotrack_extract_heygen_metadata($cleaninput);
+            $videotrack->videourl = $heygenmeta['mp4url'];
+            if ((int)($videotrack->manualtime ?? 0) <= 0 && (int)$heygenmeta['duration'] > 0) {
+                $videotrack->manualtime = (int)$heygenmeta['duration'];
+            }
+        } else {
+            $videotrack->videourl = videotrack_process_video_url($videotrack->videourl);
+        }
     }
 
     $id = $DB->insert_record('videotrack', $videotrack);
@@ -667,6 +1983,8 @@ function videotrack_add_instance($videotrack, $mform = null) {
         );
     }
 
+    videotrack_sync_cached_thumbnail((string)($videotrack->videourl ?? ''), $context);
+
     if (!empty($videotrack->course)) {
         rebuild_course_cache($videotrack->course, true);
     }
@@ -690,12 +2008,9 @@ function videotrack_update_instance($videotrack, $mform = null) {
     $videotrack->focusmode = !empty($videotrack->focusmode) ? 1 : 0;
     $videotrack->accentcolor = videotrack_sanitize_accentcolor($videotrack->accentcolor ?? '');
     $videotrack->displaymode = isset($videotrack->displaymode) ? (int)$videotrack->displaymode : 0;
+    $videotrack->externalnotice = isset($videotrack->externalnotice) ? (!empty($videotrack->externalnotice) ? 1 : 0) : 1;
     if (isset($videotrack->targetpercent)) {
         $videotrack->targetpercent = (int)$videotrack->targetpercent;
-    }
-
-    if (!empty($videotrack->videourl)) {
-        $videotrack->videourl = videotrack_process_video_url($videotrack->videourl);
     }
 
     if (isset($videotrack->manualtime_h) || isset($videotrack->manualtime_m) || isset($videotrack->manualtime_s)) {
@@ -703,6 +2018,19 @@ function videotrack_update_instance($videotrack, $mform = null) {
         $m = (int)($videotrack->manualtime_m ?? 0);
         $s = (int)($videotrack->manualtime_s ?? 0);
         $videotrack->manualtime = ($h * 3600) + ($m * 60) + $s;
+    }
+
+    if (!empty($videotrack->videourl)) {
+        $cleaninput = videotrack_sanitize_video_url((string)$videotrack->videourl);
+        if ($cleaninput !== '' && videotrack_is_allowed_heygen_url($cleaninput)) {
+            $heygenmeta = videotrack_extract_heygen_metadata($cleaninput);
+            $videotrack->videourl = $heygenmeta['mp4url'];
+            if ((int)($videotrack->manualtime ?? 0) <= 0 && (int)$heygenmeta['duration'] > 0) {
+                $videotrack->manualtime = (int)$heygenmeta['duration'];
+            }
+        } else {
+            $videotrack->videourl = videotrack_process_video_url($videotrack->videourl);
+        }
     }
 
     $DB->update_record('videotrack', $videotrack);
@@ -750,6 +2078,8 @@ function videotrack_update_instance($videotrack, $mform = null) {
         );
     }
 
+    videotrack_sync_cached_thumbnail((string)($videotrack->videourl ?? ''), $context);
+
     if (!empty($videotrack->course)) {
         rebuild_course_cache($videotrack->course, true);
     }
@@ -771,6 +2101,7 @@ function videotrack_delete_instance($id) {
 
     $DB->delete_records('videotrack_progress', ['videotrackid' => $videotrack->id]);
     $DB->delete_records('videotrack_reactions', ['videotrackid' => $videotrack->id]);
+    $DB->delete_records('videotrack_sessions', ['videotrackid' => $videotrack->id]);
 
     $cm = get_coursemodule_from_instance('videotrack', $id);
     if ($cm) {
@@ -779,6 +2110,7 @@ function videotrack_delete_instance($id) {
         $fs->delete_area_files($context->id, 'mod_videotrack', 'video');
         $fs->delete_area_files($context->id, 'mod_videotrack', 'captions');
         $fs->delete_area_files($context->id, 'mod_videotrack', 'transcription');
+        $fs->delete_area_files($context->id, 'mod_videotrack', 'thumbnail');
     }
 
     $DB->delete_records('videotrack', ['id' => $videotrack->id]);
@@ -899,7 +2231,7 @@ function mod_videotrack_pluginfile($course, $cm, $context, $filearea, $args, $fo
     if (!has_capability('mod/videotrack:view', $context)) {
         return false;
     }
-    if (!in_array($filearea, ['video', 'captions', 'transcription'], true)) {
+    if (!in_array($filearea, ['video', 'captions', 'transcription', 'thumbnail'], true)) {
         return false;
     }
 
@@ -924,6 +2256,11 @@ function mod_videotrack_pluginfile($course, $cm, $context, $filearea, $args, $fo
         $vttname = pathinfo($filename, PATHINFO_FILENAME) . '.vtt';
         send_file($vttcontent, $vttname, null, 0, true, false, 'text/vtt; charset=utf-8');
         return true;
+    }
+
+    if ($filearea === 'video') {
+        global $USER;
+        videotrack_record_local_video_stream((int)$cm->instance, (int)($USER->id ?? 0));
     }
 
     send_stored_file($file, null, 0, $forcedownload, $options);

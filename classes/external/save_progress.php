@@ -49,22 +49,22 @@ if (!class_exists(external_api::class)) {
  */
 class save_progress extends external_api {
     /**
-     * Maximum tolerated playback speed multiplier for wall-clock plausibility checks.
+     * Maximum tolerated playback speed multiplier for 1.0x player wall-clock plausibility checks.
      */
-    public const MAX_PLAYBACK_RATE = 1.5;
+    public const MAX_PLAYBACK_RATE = 1.08;
 
     /**
-     * Cumulative grace window in seconds across a viewing session from baseline creation.
+     * Cumulative grace window in seconds across a continuous playback segment chain.
      */
-    public const CLOCK_GRACE_SECONDS = 5;
+    public const CLOCK_GRACE_SECONDS = 2;
 
     /**
-     * Small per-step grace window in seconds for network/rounding jitter when time has elapsed.
+     * Small per-step grace window in seconds for network/integer rounding jitter when time has elapsed.
      */
-    public const STEP_GRACE_SECONDS = 2;
+    public const STEP_GRACE_SECONDS = 1;
 
     /**
-     * Returns description of method parameters
+     * Returns description of method parameters.
      *
      * @return external_function_parameters
      */
@@ -73,6 +73,12 @@ class save_progress extends external_api {
             'cmid' => new external_value(PARAM_INT, 'The course module ID.'),
             'percent' => new external_value(PARAM_INT, 'The progress percentage achieved.'),
             'currenttime' => new external_value(PARAM_INT, 'The highest time in seconds reached.', VALUE_DEFAULT, 0),
+            'playbacktoken' => new external_value(
+                PARAM_ALPHANUM,
+                'Short-lived per-segment playback verification token.',
+                VALUE_DEFAULT,
+                ''
+            ),
         ]);
     }
 
@@ -82,20 +88,23 @@ class save_progress extends external_api {
      * @param int $cmid
      * @param int $percent
      * @param int $currenttime
+     * @param string $playbacktoken
      * @return array
      */
-    public static function execute($cmid, $percent, $currenttime = 0) {
+    public static function execute($cmid, $percent, $currenttime = 0, $playbacktoken = '') {
         global $DB, $USER, $CFG;
 
         $params = self::validate_parameters(self::execute_parameters(), [
             'cmid' => $cmid,
             'percent' => $percent,
             'currenttime' => $currenttime,
+            'playbacktoken' => $playbacktoken,
         ]);
 
-        $cmid = $params['cmid'];
-        $percent = $params['percent'];
-        $currenttime = $params['currenttime'];
+        $cmid = (int)$params['cmid'];
+        $percent = (int)$params['percent'];
+        $currenttime = (int)$params['currenttime'];
+        $playbacktoken = (string)$params['playbacktoken'];
 
         // 1. Server-side range validation (Closes mod_videotrack/VTRK-SEC-001).
         if ($percent < 0 || $percent > 100 || $currenttime < 0) {
@@ -106,7 +115,7 @@ class save_progress extends external_api {
         $videotrack = $DB->get_record(
             'videotrack',
             ['id' => $cm->instance],
-            'id, videourl, targetpercent, manualtime',
+            'id, videourl, targetpercent, isgdrive, manualtime, timemodified',
             MUST_EXIST
         );
 
@@ -115,54 +124,83 @@ class save_progress extends external_api {
         self::validate_context($context);
         require_capability('mod/videotrack:view', $context);
 
+        require_once($CFG->dirroot . '/mod/videotrack/lib.php');
+
         $now = time();
         $progress = $DB->get_record('videotrack_progress', [
             'videotrackid' => $videotrack->id,
             'userid' => $USER->id,
         ]);
 
-        // 2. Server-side plausibility check against authoritative duration and prior progress (VTRK-SEC-001).
+        // 2. Server-side playback token and plausibility verification (GHSA-737q-wff7-99cp / VTRK-SEC-001).
         $targetpercent = (int)$videotrack->targetpercent;
-        $duration = isset($videotrack->manualtime) ? (int)$videotrack->manualtime : 0;
-        if ($duration <= 0 && trim((string)($videotrack->videourl ?? '')) === '') {
-            require_once($CFG->dirroot . '/mod/videotrack/lib.php');
-            $duration = videotrack_detect_local_video_duration($context->id);
+        $duration = videotrack_resolve_authoritative_duration($videotrack, $context->id);
+        $prevpercent = $progress ? (int)$progress->highestpercent : 0;
+        $prevtime = ($progress && isset($progress->highesttime)) ? (int)$progress->highesttime : 0;
+        $isadvancing = ($percent > $prevpercent) || ($currenttime > $prevtime);
+        $session = null;
+
+        if ($targetpercent > 0 && $isadvancing) {
+            if (!$progress) {
+                self::insert_zero_baseline((int)$videotrack->id, (int)$USER->id, $now);
+                return ['success' => false];
+            }
+
+            if ($duration <= 0) {
+                return ['success' => false];
+            }
+
+            $grant = self::resolve_verified_session_grant($videotrack, $context, (int)$USER->id, $playbacktoken, $now);
+            if ($grant === null) {
+                return ['success' => false];
+            }
+
+            [$session, $grantedpos] = $grant;
+
+            if ($grantedpos >= $duration && $currenttime > $duration) {
+                $currenttime = $duration;
+            }
+            if ($currenttime > $grantedpos) {
+                return ['success' => false];
+            }
+
+            $sessiondelta = $currenttime - (int)$session->clockanchorpos;
+            if ($sessiondelta > 0) {
+                $sessionelapsed = max(0, $now - (int)$session->clockanchortime);
+                if ($sessionelapsed < 1) {
+                    return ['success' => false];
+                }
+                $maxsessionadvance = ($sessionelapsed * self::MAX_PLAYBACK_RATE) + self::CLOCK_GRACE_SECONDS;
+                if ($sessiondelta > $maxsessionadvance) {
+                    return ['success' => false];
+                }
+            }
         }
 
         if (!self::is_progress_plausible($progress ?: null, $percent, $currenttime, $targetpercent, $duration, $now)) {
             if (!$progress) {
-                $baseline = new stdClass();
-                $baseline->videotrackid = $videotrack->id;
-                $baseline->userid = $USER->id;
-                $baseline->highestpercent = 0;
-                $baseline->highesttime = 0;
-                $baseline->iscompleted = 0;
-                $baseline->timecreated = $now;
-                $baseline->timemodified = $now;
-                $DB->insert_record('videotrack_progress', $baseline);
+                self::insert_zero_baseline((int)$videotrack->id, (int)$USER->id, $now);
             }
             return ['success' => false];
         }
 
-        $prevpercent = $progress ? (int)$progress->highestpercent : 0;
-        $prevtime = ($progress && isset($progress->highesttime)) ? (int)$progress->highesttime : 0;
-
         if ($targetpercent > 0) {
-            if ($duration > 0) {
-                $validatedtime = self::compute_validated_playback_time(
-                    $progress ?: null,
-                    $currenttime,
-                    $now,
-                    $percent,
-                    $duration
-                );
-                $verifiedpercent = self::compute_percent_from_time($validatedtime, $duration);
-                $effectivepercent = max($prevpercent, $verifiedpercent);
-                $newtime = max($prevtime, $validatedtime);
-            } else {
-                $effectivepercent = $prevpercent;
-                $newtime = $prevtime;
+            $validatedtime = self::compute_validated_playback_time(
+                $progress ?: null,
+                $currenttime,
+                $now,
+                $percent,
+                $duration
+            );
+            if ($session !== null) {
+                $maxbysession = (int)$session->clockanchorpos
+                    + (int)ceil(max(0, $now - (int)$session->clockanchortime) * self::MAX_PLAYBACK_RATE)
+                    + 1;
+                $validatedtime = min($validatedtime, $maxbysession);
             }
+            $verifiedpercent = self::compute_percent_from_time($validatedtime, $duration);
+            $effectivepercent = max($prevpercent, $verifiedpercent);
+            $newtime = max($prevtime, $validatedtime);
         } else {
             $effectivepercent = max($prevpercent, $percent);
             $newtime = max($prevtime, $currenttime);
@@ -196,6 +234,12 @@ class save_progress extends external_api {
             $DB->insert_record('videotrack_progress', $progress);
         }
 
+        if ($session !== null && $newtime > (int)$session->verifiedposition) {
+            $session->verifiedposition = $newtime;
+            $session->timemodified = $now;
+            $DB->update_record('videotrack_sessions', $session);
+        }
+
         // Update Moodle completion when target is reached.
         if (!empty($progress->iscompleted)) {
             $course = get_course($cm->course);
@@ -208,6 +252,105 @@ class save_progress extends external_api {
         }
 
         return ['success' => true];
+    }
+
+    /**
+     * Returns the server segment length in seconds for a given video duration.
+     *
+     * @param int $duration Authoritative duration in seconds.
+     * @return int Segment length in seconds (>= 2).
+     */
+    public static function get_segment_length(int $duration): int {
+        if ($duration <= 0) {
+            return 5;
+        }
+        if ($duration <= 30) {
+            return max(2, min(5, max(1, intdiv($duration, 3))));
+        }
+        if ($duration <= 300) {
+            return 10;
+        }
+        return 15;
+    }
+
+    /**
+     * Verifies a short-lived segment token against active view sessions for this user and activity.
+     *
+     * @param stdClass $videotrack Activity record.
+     * @param context_module $context Module context.
+     * @param int $userid User ID.
+     * @param string $playbacktoken Raw hex token presented by the player.
+     * @param int $now Current server Unix timestamp.
+     * @return array|null [$session, $grantedposition] if verified, or null if rejected.
+     */
+    private static function resolve_verified_session_grant(
+        stdClass $videotrack,
+        context_module $context,
+        int $userid,
+        string $playbacktoken,
+        int $now
+    ): ?array {
+        global $DB;
+
+        if ($playbacktoken === '' || preg_match('/^[a-f0-9]{32}$/', $playbacktoken) !== 1) {
+            return null;
+        }
+
+        $tokenhash = hash('sha256', $playbacktoken);
+        $sessions = $DB->get_records(
+            'videotrack_sessions',
+            ['videotrackid' => $videotrack->id, 'userid' => $userid],
+            'id DESC',
+            '*',
+            0,
+            5
+        );
+
+        if (empty($sessions)) {
+            return null;
+        }
+
+        $requireslocalstream = videotrack_uses_local_video_file($videotrack, $context->id);
+        $minstreamtime = max(1, (int)($videotrack->timemodified ?? 0));
+
+        foreach ($sessions as $session) {
+            if ($now > (int)$session->grantexpires || (int)$session->clockanchortime <= 0) {
+                continue;
+            }
+            if ($requireslocalstream && (int)$session->streamedat < $minstreamtime) {
+                continue;
+            }
+            if (!empty($session->activegrant) && hash_equals((string)$session->activegrant, $tokenhash)) {
+                return [$session, (int)$session->grantposition];
+            }
+            if (!empty($session->prevgrant) && hash_equals((string)$session->prevgrant, $tokenhash)) {
+                return [$session, (int)$session->prevgrantposition];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Inserts an untouched 0% / 0s progress baseline record without granting playback session state.
+     *
+     * @param int $videotrackid Videotrack instance ID.
+     * @param int $userid User ID.
+     * @param int $now Current Unix timestamp.
+     * @return void
+     */
+    private static function insert_zero_baseline(int $videotrackid, int $userid, int $now): void {
+        global $DB;
+
+        $baseline = new stdClass();
+        $baseline->videotrackid = $videotrackid;
+        $baseline->userid = $userid;
+        $baseline->highestpercent = 0;
+        $baseline->highesttime = 0;
+        $baseline->iscompleted = 0;
+        $baseline->timecreated = $now;
+        $baseline->timemodified = $now;
+        $DB->insert_record('videotrack_progress', $baseline);
     }
 
     /**
@@ -376,7 +519,7 @@ class save_progress extends external_api {
     }
 
     /**
-     * Returns description of method result value
+     * Returns description of method result value.
      *
      * @return external_single_structure
      */
