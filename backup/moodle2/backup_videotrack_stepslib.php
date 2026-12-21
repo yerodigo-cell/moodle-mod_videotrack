@@ -73,7 +73,7 @@ class backup_videotrack_activity_structure_step extends backup_activity_structur
         $progress->annotate_ids('user', 'userid');
         $reaction->annotate_ids('user', 'userid');
 
-        // Backup files in 'intro', 'video', 'captions', 'transcription', and 'thumbnail' fileareas.
+        // Annotate module file areas for backup (intro, video, captions, transcription, and thumbnail).
         $videotrack->annotate_files('mod_videotrack', 'intro', null);
         $videotrack->annotate_files('mod_videotrack', 'video', null);
         $videotrack->annotate_files('mod_videotrack', 'captions', null);

@@ -1745,10 +1745,6 @@ final class security_and_privacy_test extends provider_testcase {
             return new class ($map) extends \curl {
                 /** @var array Canned URL response map. */
                 private array $map;
-                /** @var array Last response info. */
-                private array $lastinfo = [];
-                /** @var array Last response headers. */
-                private array $lastheaders = [];
 
                 /**
                  * Constructor.
@@ -1777,8 +1773,8 @@ final class security_and_privacy_test extends provider_testcase {
                  */
                 public function get($url, $params = [], $options = []) {
                     $entry = $this->map[$url] ?? [404, '', []];
-                    $this->lastinfo = ['http_code' => $entry[0], 'redirect_url' => $entry[2]['Location'] ?? ''];
-                    $this->lastheaders = $entry[2] ?? [];
+                    $this->info = ['http_code' => $entry[0], 'redirect_url' => $entry[2]['Location'] ?? ''];
+                    $this->response = $entry[2] ?? [];
                     return $entry[1];
                 }
 
@@ -1788,16 +1784,7 @@ final class security_and_privacy_test extends provider_testcase {
                  * @return array
                  */
                 public function get_info() {
-                    return $this->lastinfo;
-                }
-
-                /**
-                 * Returns canned HTTP headers.
-                 *
-                 * @return array
-                 */
-                public function getResponse() {
-                    return $this->lastheaders;
+                    return $this->info ?? [];
                 }
             };
         };

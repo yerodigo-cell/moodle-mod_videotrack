@@ -145,7 +145,7 @@ class restore_videotrack_activity_structure_step extends restore_activity_struct
      * After execute process.
      */
     protected function after_execute() {
-        // Restore files associated with 'intro', 'video', 'captions', 'transcription', and 'thumbnail' fileareas.
+        // Restore module file areas (intro, video, captions, transcription, and thumbnail).
         $this->add_related_files('mod_videotrack', 'intro', null);
         $this->add_related_files('mod_videotrack', 'video', null);
         $this->add_related_files('mod_videotrack', 'captions', null);
