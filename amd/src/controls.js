@@ -367,9 +367,19 @@ define(['jquery', 'core/str'], function($, str) {
                 };
                 disableNativeTracks();
 
-                video.addEventListener('error', function() {
+                var hasShownVideoError = false;
+                var clearVideoErrorBanner = function() {
+                    hasShownVideoError = false;
+                    $(wrapper).find('.vt-video-error-banner').remove();
+                };
+
+                var reportVideoLoadError = function(fallbackDetail) {
+                    if (hasShownVideoError) {
+                        return;
+                    }
+                    hasShownVideoError = true;
                     var error = video.error;
-                    var codeDetail = error ? String(error.code) : '?';
+                    var codeDetail = error ? String(error.code) : (fallbackDetail || '2 (NETWORK)');
                     if (error && error.code === 1) {
                         codeDetail += ' (ABORTED)';
                     } else if (error && error.code === 2) {
@@ -381,7 +391,8 @@ define(['jquery', 'core/str'], function($, str) {
                     }
 
                     var appendError = function(msg) {
-                        var errorDiv = $('<div style="position:absolute; top:50%; left:50%; ' +
+                        $(wrapper).find('.vt-video-error-banner').remove();
+                        var errorDiv = $('<div class="vt-video-error-banner" style="position:absolute; top:50%; left:50%; ' +
                             'transform:translate(-50%, -50%); color:white; ' +
                             'background:rgba(255,0,0,0.8); padding:15px; ' +
                             'border-radius:5px; text-align:center; z-index:9999; ' +
@@ -395,11 +406,29 @@ define(['jquery', 'core/str'], function($, str) {
                         .fail(function() {
                             appendError(codeDetail);
                         });
+                };
+
+                video.addEventListener('error', function() {
+                    reportVideoLoadError('?');
                 });
+
+                var sourceElements = video.getElementsByTagName('source');
+                for (var sIdx = 0; sIdx < sourceElements.length; sIdx++) {
+                    (function(srcNode) {
+                        srcNode.addEventListener('error', function() {
+                            var activeSrc = srcNode.getAttribute('src');
+                            if (!activeSrc) {
+                                return;
+                            }
+                            reportVideoLoadError('2 (NETWORK)');
+                        });
+                    })(sourceElements[sIdx]);
+                }
 
                 $(video).on('click', togglePlay);
 
                 video.addEventListener('play', function() {
+                    clearVideoErrorBanner();
                     playPauseIcon.removeClass('fa-play').addClass('fa-pause');
                     $(wrapper).removeClass('vt-is-paused');
                 });
@@ -412,6 +441,7 @@ define(['jquery', 'core/str'], function($, str) {
                     renderActiveCues();
                 });
                 video.addEventListener('loadedmetadata', function() {
+                    clearVideoErrorBanner();
                     updateTimeUI(video.currentTime, video.duration);
                     disableNativeTracks();
                     if (hasCustomTrack && captionsEnabled) {

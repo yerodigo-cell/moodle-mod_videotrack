@@ -852,13 +852,11 @@ function videotrack_is_obfuscated_heygen_files_url(string $url): bool {
 }
 
 /**
- * Strips CloudFront/S3 attachment and signature query parameters from a public resource2.heygen.ai MP4 URL.
- *
- * HeyGen SSR embeds temporary attachment/signature query strings on resource2.heygen.ai transcode URLs,
- * whereas the bare HTTPS path on resource2.heygen.ai is publicly streamable (HTTP 206) and never expires.
+ * Normalizes a validated HeyGen public CDN MP4 URL (resource2.heygen.ai / resource.heygen.ai) while preserving
+ * CloudFront signature query parameters required by /video/transcode/ streams.
  *
  * @param string $url Validated HeyGen CDN MP4 URL.
- * @return string Canonical clean HTTPS MP4 URL, or empty string if invalid.
+ * @return string Canonical HTTPS MP4 URL with preserved query string, or empty string if invalid.
  */
 function videotrack_canonicalize_heygen_cdn_mp4_url(string $url): string {
     $sanitized = videotrack_sanitize_video_url($url);
@@ -871,27 +869,12 @@ function videotrack_canonicalize_heygen_cdn_mp4_url(string $url): string {
         return '';
     }
 
-    if (empty($parts['query'])) {
-        return $sanitized;
+    $canonical = 'https://' . strtolower((string)$parts['host']) . $parts['path'];
+    if (isset($parts['query']) && $parts['query'] !== '') {
+        $canonical .= '?' . $parts['query'];
     }
 
-    parse_str((string)$parts['query'], $queryparams);
-    $transientkeys = [
-        'Expires',
-        'Signature',
-        'Key-Pair-Id',
-        'Policy',
-        'response-content-disposition',
-        'X-Amz-Signature',
-        'X-Amz-Expires',
-    ];
-    foreach ($transientkeys as $tkey) {
-        if (array_key_exists($tkey, $queryparams)) {
-            return 'https://' . strtolower((string)$parts['host']) . $parts['path'];
-        }
-    }
-
-    return $sanitized;
+    return $canonical;
 }
 
 /**
@@ -1447,7 +1430,16 @@ function videotrack_parse_heygen_mp4_from_html(string $content, string $sourceur
     $bestscore = -1;
     foreach ($pool as $idx => $candidateurl) {
         $lowerpath = strtolower((string)parse_url($candidateurl, PHP_URL_PATH));
+        $query = (string)parse_url($candidateurl, PHP_URL_QUERY);
         $score = 100 - min(99, $idx);
+        if (
+            $query !== ''
+            && (strpos($query, 'Signature=') !== false
+                || strpos($query, 'Policy=') !== false
+                || strpos($query, 'X-Amz-Signature=') !== false)
+        ) {
+            $score += 500;
+        }
         if (strpos($lowerpath, '1920x1080') !== false || strpos($lowerpath, '1080x1920') !== false) {
             $score += 400;
         } else if (strpos($lowerpath, '1080') !== false) {
@@ -1806,26 +1798,39 @@ function videotrack_extract_heygen_url($url, ?curl $curlclient = null) {
 }
 
 /**
- * Checks whether a signed HeyGen CDN MP4 URL (e.g. files2.heygen.ai CloudFront/S3 signature) is expired or near expiry.
+ * Checks whether a HeyGen CDN MP4 URL is missing required CloudFront signatures or is expired / near expiry.
  *
- * Legacy static HeyGen URLs without an expiration parameter (e.g. resource2.heygen.ai) never expire and return false.
+ * Legacy static HeyGen URLs outside /video/transcode/ without expiration parameters never expire and return false,
+ * whereas /video/transcode/ streams require an unexpired CloudFront signature and self-heal if unsigned or expired.
  *
  * @param string $url Candidate HeyGen CDN MP4 URL.
  * @param int|null $now Optional current Unix timestamp override for testing.
  * @param int $leeway Refresh safety margin in seconds before hard expiration.
- * @return bool True if signed and expired (or expiring within $leeway seconds).
+ * @return bool True if unsigned transcode stream or signed and expired (or expiring within $leeway seconds).
  */
 function videotrack_is_heygen_url_expired(string $url, ?int $now = null, int $leeway = 3600): bool {
     if (!videotrack_is_heygen_cdn_url($url)) {
         return false;
     }
 
+    $lowerpath = strtolower((string)parse_url($url, PHP_URL_PATH));
+    $istranscode = (strpos($lowerpath, '/video/transcode/') !== false);
+
     $query = (string)parse_url($url, PHP_URL_QUERY);
     if ($query === '') {
-        return false;
+        return $istranscode;
     }
 
     parse_str($query, $params);
+    if (
+        $istranscode
+        && empty($params['Signature'])
+        && empty($params['Policy'])
+        && empty($params['X-Amz-Signature'])
+    ) {
+        return true;
+    }
+
     $now = $now ?? time();
     $margin = max(0, $leeway);
 

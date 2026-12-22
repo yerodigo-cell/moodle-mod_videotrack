@@ -552,6 +552,10 @@ require(['jquery', 'core/ajax'], function($, ajax) {
                 video.currentTime = targetTime;
                 video.play();
             };
+            if (video.getAttribute('preload') === 'none') {
+                video.preload = 'metadata';
+                video.setAttribute('preload', 'metadata');
+            }
             if (video.readyState >= 1) {
                 doResume();
             } else {
@@ -622,13 +626,17 @@ require(['jquery', 'core/ajax'], function($, ajax) {
         var sourceEl = document.getElementById('vt-video-source');
         var videoEl = document.getElementById('videotrack-player');
         if (sourceEl && videoEl && sourceEl.getAttribute('data-external-src')) {
+            var externalSrc = sourceEl.getAttribute('data-external-src');
             var releaseAspectPlaceholder = function() {
                 $('.vt-player-wrapper').removeClass('vt-awaiting-external-media');
                 syncParentIframeHeight();
             };
             videoEl.addEventListener('loadedmetadata', releaseAspectPlaceholder, {once: true});
             videoEl.addEventListener('error', releaseAspectPlaceholder, {once: true});
-            sourceEl.setAttribute('src', sourceEl.getAttribute('data-external-src'));
+            sourceEl.addEventListener('error', releaseAspectPlaceholder, {once: true});
+            videoEl.preload = 'metadata';
+            videoEl.setAttribute('preload', 'metadata');
+            sourceEl.setAttribute('src', externalSrc);
             sourceEl.removeAttribute('data-external-src');
             videoEl.load();
             if (!$('#vt-resume-overlay').is(':visible')) {

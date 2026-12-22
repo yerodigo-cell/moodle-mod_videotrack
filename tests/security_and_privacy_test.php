@@ -850,13 +850,19 @@ final class security_and_privacy_test extends provider_testcase {
         $versiondir = 'vfddebec69b15488ca686acc02328db4c';
         $shareurl = 'https://app.heygen.com/videos/experiences-present-perfect-review-' . $videoid;
         $canonicalurl = 'https://app.heygen.com/videos/' . $videoid;
-        $expectedcleanmp4 = 'https://resource2.heygen.ai/video/transcode/'
+        $baretranscodemp4 = 'https://resource2.heygen.ai/video/transcode/'
             . $videoid . '/' . $versiondir . '/1920x1080_caption.mp4';
+        $expectedsignedmp4 = $baretranscodemp4
+            . '?response-content-disposition=attachment%3B+filename%2A%3DUTF-8%27%27Experiences_1080p_caption.mp4%3B'
+            . '&Expires=1999999999&Signature=ValidSig1080__&Key-Pair-Id=K3H8X2ML80PLF9';
+        $legacystaticmp4 = 'https://resource2.heygen.ai/aws_pacific/avatar_tmp/3163830fef4b40d8b3f8eb7269a0dc18/'
+            . $videoid . '.mp4';
 
         $this->assertSame($videoid, videotrack_extract_heygen_video_id($shareurl));
         $this->assertSame($videoid, videotrack_extract_heygen_video_id($canonicalurl));
         $this->assertSame($videoid, videotrack_extract_heygen_video_id('https://app.heygen.com/embeds/' . $videoid));
-        $this->assertSame($videoid, videotrack_extract_heygen_video_id($expectedcleanmp4));
+        $this->assertSame($videoid, videotrack_extract_heygen_video_id($baretranscodemp4));
+        $this->assertSame($videoid, videotrack_extract_heygen_video_id($expectedsignedmp4));
         $this->assertSame(76, videotrack_parse_iso8601_duration('PT1M16S'));
         $this->assertSame(3723, videotrack_parse_iso8601_duration('PT1H2M3.9S'));
         $this->assertSame(0, videotrack_parse_iso8601_duration('PT'));
@@ -864,12 +870,10 @@ final class security_and_privacy_test extends provider_testcase {
         $obfuscatedfiles2 = 'https://files2.heygen.ai/aws_pacific/avatar_tmp/3163830fef4b40d8b3f8eb7269a0dc18/'
             . $versiondir . '/' . $videoid
             . '.mp4?response-content-disposition=attachment%3B+filename%2A%3DUTF-8%27%27Experiences.mp4%3B'
-            . '&Expires=1798502400&Signature=Obfuscated403Sig__&Key-Pair-Id=K3H8X2ML80PLF9';
-        $signedcaption1080 = $expectedcleanmp4
-            . '?response-content-disposition=attachment%3B+filename%2A%3DUTF-8%27%27Experiences_1080p_caption.mp4%3B'
-            . '\\u0026Expires=1798416000\\u0026Signature=ValidSig1080__\\u0026Key-Pair-Id=K3H8X2ML80PLF9';
+            . '&Expires=1999999999&Signature=Obfuscated403Sig__&Key-Pair-Id=K3H8X2ML80PLF9';
+        $signedcaption1080 = str_replace('&', '\\u0026', $expectedsignedmp4);
         $signednocap720 = 'https://resource2.heygen.ai/video/transcode/'
-            . $videoid . '/' . $versiondir . '/1280x720_nocap.mp4?Expires=1798416000\\u0026Signature=Sig720__';
+            . $videoid . '/' . $versiondir . '/1280x720_nocap.mp4?Expires=1999999999\\u0026Signature=Sig720__';
 
         $ssrhtml = '<!doctype html><html><head>'
             . '<script type="application/ld+json">{"@context":"https://schema.org","@type":"VideoObject",'
@@ -888,16 +892,22 @@ final class security_and_privacy_test extends provider_testcase {
             ->willReturn($ssrhtml);
 
         $meta = videotrack_extract_heygen_metadata($shareurl, $mockcurl);
-        $this->assertSame($expectedcleanmp4, $meta['mp4url']);
+        $this->assertSame($expectedsignedmp4, $meta['mp4url']);
         $this->assertSame(76, $meta['duration']);
-        $this->assertTrue(videotrack_is_heygen_cdn_url($expectedcleanmp4));
+        $this->assertTrue(videotrack_is_heygen_cdn_url($expectedsignedmp4));
         $this->assertFalse(videotrack_is_heygen_cdn_url($obfuscatedfiles2));
         $this->assertTrue(videotrack_is_obfuscated_heygen_files_url($obfuscatedfiles2));
         $this->assertSame($videoid, videotrack_extract_heygen_video_id($obfuscatedfiles2));
-        $this->assertSame($expectedcleanmp4, videotrack_validate_preview_video_url($expectedcleanmp4));
+        $this->assertSame($expectedsignedmp4, videotrack_validate_preview_video_url($expectedsignedmp4));
         $this->assertFalse(videotrack_is_heygen_cdn_url('https://resource2.heygen.ai.attacker.example/' . $videoid . '.mp4'));
 
-        // Activity previously saved with an obfuscated files2.heygen.ai URL self-heals to clean resource2.heygen.ai MP4.
+        // Unsigned /video/transcode/ URLs are treated as expired so stripped DB rows self-heal; legacy static paths do not expire.
+        $this->assertTrue(videotrack_is_heygen_url_expired($baretranscodemp4, 1800000000));
+        $this->assertFalse(videotrack_is_heygen_url_expired($expectedsignedmp4, 1800000000));
+        $this->assertTrue(videotrack_is_heygen_url_expired($expectedsignedmp4, 1999999999));
+        $this->assertFalse(videotrack_is_heygen_url_expired($legacystaticmp4, 1999999999));
+
+        // Activity previously saved with an obfuscated files2.heygen.ai URL self-heals to signed resource2.heygen.ai MP4.
         [$course, $student, $videotrack, $cm] = $this->setup_activity([
             'videourl' => $obfuscatedfiles2,
             'manualtime' => 0,
@@ -912,16 +922,26 @@ final class security_and_privacy_test extends provider_testcase {
             ->with($canonicalurl)
             ->willReturn($ssrhtml);
 
-        $healedurl = videotrack_ensure_fresh_heygen_url($videotrack, $healcurl);
-        $this->assertSame($expectedcleanmp4, $healedurl);
+        $healedurl = videotrack_ensure_fresh_heygen_url($videotrack, $healcurl, 1800000000);
+        $this->assertSame($expectedsignedmp4, $healedurl);
         $reloaded = $DB->get_record('videotrack', ['id' => $videotrack->id], '*', MUST_EXIST);
-        $this->assertSame($expectedcleanmp4, $reloaded->videourl);
+        $this->assertSame($expectedsignedmp4, $reloaded->videourl);
         $this->assertSame(76, (int)$reloaded->manualtime);
 
-        // Once healed to the permanent clean resource2.heygen.ai MP4, subsequent loads make zero network requests.
+        // Activity previously saved with a stripped unsigned /video/transcode/ URL also self-heals automatically.
+        $DB->set_field('videotrack', 'videourl', $baretranscodemp4, ['id' => $videotrack->id]);
+        $reloaded->videourl = $baretranscodemp4;
+        $healbarecurl = $this->createMock(\curl::class);
+        $healbarecurl->expects($this->once())
+            ->method('get')
+            ->with($canonicalurl)
+            ->willReturn($ssrhtml);
+        $this->assertSame($expectedsignedmp4, videotrack_ensure_fresh_heygen_url($reloaded, $healbarecurl, 1800000000));
+
+        // While the CloudFront signature is unexpired, subsequent loads make zero outbound network requests.
         $nevercurl = $this->createMock(\curl::class);
         $nevercurl->expects($this->never())->method('get');
-        $this->assertSame($expectedcleanmp4, videotrack_ensure_fresh_heygen_url($reloaded, $nevercurl, 1999999999));
+        $this->assertSame($expectedsignedmp4, videotrack_ensure_fresh_heygen_url($reloaded, $nevercurl, 1800000000));
 
         // Students cannot invoke mod_videotrack_resolve_heygen_metadata; teachers can, and non-HeyGen hosts are ignored.
         $this->setUser($student);
