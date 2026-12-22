@@ -53,6 +53,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             var lastSavedPercent = highestPercent;
             var lastSavedTime = toNum(highestTime, 0);
             window.videotrackLastSavedPercent = lastSavedPercent;
+            window.videotrackHighestPercent = Math.floor(highestPercent);
             var completed = targetPercent > 0 && highestPercent >= targetPercent;
             var maxAllowedTime = lastSavedTime;
             var isForcing = false;
@@ -64,6 +65,36 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             var activeSegmentLen = Math.max(2, toNum(segmentLength, 5));
             var externalMediaGated = !!isExternalMedia && !window.vtExternalMediaAccepted;
             var autoPlayYtOnReady = false;
+
+            var syncDisplayedHighest = function(floorPct) {
+                window.videotrackHighestPercent = floorPct;
+                $('#vt-seek-slider').attr('data-highest-percent', floorPct);
+                $('#vt-progress-bar').css('width', floorPct + '%');
+                $('#vt-progress-text').text(floorPct + '%');
+                if (typeof window.videotrackSyncProgressBar === 'function') {
+                    window.videotrackSyncProgressBar();
+                }
+            };
+
+            var markOverlayCompleted = function() {
+                $('#vt-target-marker').fadeOut(250);
+                var $overlay = $('#vt-progress-overlay');
+                if (!$overlay.length || $overlay.hasClass('vt-is-completed')) {
+                    return;
+                }
+                $overlay.addClass('vt-is-completed');
+                var doneMsg = $overlay.attr('data-success-msg');
+                if (doneMsg) {
+                    $('#vt-progress-overlay-desc').text(doneMsg);
+                }
+            };
+
+            if (completed && !isFreeNavigation) {
+                markOverlayCompleted();
+            }
+            if (typeof window.videotrackSyncProgressBar === 'function') {
+                window.videotrackSyncProgressBar();
+            }
 
             // Ephemeral per-segment playback token state (GHSA-737q-wff7-99cp / VTRK-SEC-001).
             var activePlaybackToken = '';
@@ -492,12 +523,17 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     if (res && res.completed && !isFreeNavigation) {
                         completed = true;
                         $('#vt-success-msg.d-none').removeClass('d-none').hide().fadeIn('slow');
+                        markOverlayCompleted();
                     }
                     if (res && res.success) {
                         var storedPct = (typeof res.percent === 'number') ? res.percent : reqPercent;
                         var storedSec = (typeof res.time === 'number') ? res.time : reqTime;
                         if (storedPct > lastSavedPercent) {
                             lastSavedPercent = storedPct;
+                        }
+                        if (storedPct > highestPercent) {
+                            highestPercent = storedPct;
+                            syncDisplayedHighest(Math.floor(highestPercent));
                         }
                         if (storedSec > lastSavedTime) {
                             lastSavedTime = storedSec;
@@ -507,6 +543,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     } else {
                         if (res && typeof res.percent === 'number' && res.percent > lastSavedPercent) {
                             lastSavedPercent = res.percent;
+                            if (res.percent > highestPercent) {
+                                highestPercent = res.percent;
+                                syncDisplayedHighest(Math.floor(highestPercent));
+                            }
                             window.videotrackLastSavedPercent = lastSavedPercent;
                             notifyParentProgress(lastSavedPercent);
                         }
@@ -616,9 +656,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 if (clamped > highestPercent) {
                     highestPercent = clamped;
                     var floorPercent = Math.floor(highestPercent);
-
-                    $('#vt-progress-bar').css('width', floorPercent + '%');
-                    $('#vt-progress-text').text(floorPercent + '%');
+                    syncDisplayedHighest(floorPercent);
 
                     var justCompleted = false;
                     if (!isFreeNavigation && floorPercent >= targetPercent && !completed) {

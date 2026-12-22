@@ -160,13 +160,21 @@ $iscompleted = $progress ? (bool)$progress->iscompleted : false;
 
 $rawaccent = videotrack_sanitize_accentcolor($videotrack->accentcolor ?? '');
 $hascustomaccent = ($rawaccent !== '' && $rawaccent !== '#0ea5e9');
-$accentcolor = $hascustomaccent ? $rawaccent : '#0ea5e9';
-$accentyiq = ((hexdec(substr($accentcolor, 1, 2)) * 299)
-    + (hexdec(substr($accentcolor, 3, 2)) * 587)
-    + (hexdec(substr($accentcolor, 5, 2)) * 114)) / 1000;
+$accentcolor = $hascustomaccent ? videotrack_normalize_colorpicker_hex($rawaccent) : '#0ea5e9';
+$accentr = hexdec(substr($accentcolor, 1, 2));
+$accentg = hexdec(substr($accentcolor, 3, 2));
+$accentb = hexdec(substr($accentcolor, 5, 2));
+$accentyiq = (($accentr * 299) + ($accentg * 587) + ($accentb * 114)) / 1000;
 $accentcontrast = ($accentyiq >= 165) ? '#0f172a' : '#ffffff';
+$accentsoft = sprintf('rgba(%d, %d, %d, 0.55)', $accentr, $accentg, $accentb);
 
 $isfree = ((int)$videotrack->targetpercent <= 0);
+$targetpctint = max(0, min(100, (int)$videotrack->targetpercent));
+$showtargetmarker = (!$isfree && !$iscompleted && $targetpctint > 0 && $targetpctint < 100);
+$markerpx = round(6 - (0.12 * $targetpctint), 2);
+$targetmarkerleft = ($markerpx >= 0)
+    ? ('calc(' . $targetpctint . '% + ' . $markerpx . 'px)')
+    : ('calc(' . $targetpctint . '% - ' . abs($markerpx) . 'px)');
 
 $formattedtime = ($highesttime >= 3600)
     ? sprintf("%02d:%02d:%02d", intdiv($highesttime, 3600), intdiv($highesttime % 3600, 60), $highesttime % 60)
@@ -219,9 +227,12 @@ $templatecontext = [
     'focusmodebadge' => get_string('focusmode_badge', 'mod_videotrack'),
     'focusmodepaused' => get_string('focusmode_paused', 'mod_videotrack'),
     'accentcolor' => $accentcolor,
+    'accentsoft' => $accentsoft,
     'accentcontrast' => $accentcontrast,
     'hascustomaccent' => $hascustomaccent,
     'showprogressbar' => (!$isgdrive || $ismanualtrack),
+    'showtargetmarker' => $showtargetmarker,
+    'targetmarkerleft' => $targetmarkerleft,
     'ytid' => $ytid,
     'targetpercent' => $videotrack->targetpercent,
     'currentpercent' => $currentpercent,
@@ -235,7 +246,7 @@ $templatecontext = [
         ? get_string('progressfree', 'mod_videotrack')
         : get_string('progresshint', 'mod_videotrack', $videotrack->targetpercent),
     'successmsg' => get_string('successmsg', 'mod_videotrack'),
-    'resumebtntext' => get_string('resumebutton', 'mod_videotrack', $formattedtime),
+    'resumebtntext' => get_string('resumebutton', 'mod_videotrack'),
     'resumetime' => $formattedtime,
     'manualresumetitle' => get_string('manualresumetitle', 'mod_videotrack'),
     'manualresumehint' => get_string('manualresumehint', 'mod_videotrack'),

@@ -41,6 +41,7 @@
         "transcriptiontext": "",
         "transcriptiontitle": "Transcription",
         "accentcolor": "#0ea5e9",
+        "accentsoft": "rgba(14, 165, 233, 0.55)",
         "accentcontrast": "#ffffff",
         "hascustomaccent": false,
         "isembed": false,
@@ -62,17 +63,21 @@
         "manualresumetitle": "Progress Saved",
         "manualresumehint": "",
         "showprogressbar": true,
+        "showtargetmarker": true,
+        "targetmarkerleft": "calc(80% - 3.6px)",
         "gdrivenotrack": "",
         "progresstitle": "Viewing progress",
         "progresshint": "Watch at least 80% to complete.",
+        "targetpercent": 80,
         "currentpercent": 50,
         "highesttime": 30,
         "iscompleted": false,
+        "isfree": false,
         "successmsg": "Activity completed!"
     }
 }}
 
-<div class="videotrack-container videotrack-card {{#hascustomaccent}}vt-has-custom-accent{{/hascustomaccent}} {{#isembed}}vt-is-embed{{/isembed}} {{#inpopup}}vt-in-popup{{/inpopup}}" {{#accentcolor}}style="--vt-accent: {{accentcolor}};{{#accentcontrast}} --vt-accent-contrast: {{accentcontrast}};{{/accentcontrast}}"{{/accentcolor}}>
+<div class="videotrack-container videotrack-card {{#hascustomaccent}}vt-has-custom-accent{{/hascustomaccent}} {{#isembed}}vt-is-embed{{/isembed}} {{#inpopup}}vt-in-popup{{/inpopup}}" {{#accentcolor}}style="--vt-accent: {{accentcolor}};{{#accentsoft}} --vt-accent-soft: {{accentsoft}};{{/accentsoft}}{{#accentcontrast}} --vt-accent-contrast: {{accentcontrast}};{{/accentcontrast}}"{{/accentcolor}}>
     <!-- Top Navigation Bar (Back to Course / Embedded Title, Teacher Icon Buttons & Focus Mode Indicator) -->
     {{#courseurl}}
     <div class="vt-card-header">
@@ -208,7 +213,7 @@
     {{/courseurl}}
 
     <!-- Main Video Wrapper (Edge-to-Edge inside card) -->
-    <div class="vt-player-wrapper {{#isexternalmedia}}vt-awaiting-external-media{{/isexternalmedia}}">
+    <div class="vt-player-wrapper {{#isexternalmedia}}vt-awaiting-external-media{{/isexternalmedia}} {{#showresumebutton}}vt-has-resume-overlay{{/showresumebutton}}">
         {{#isexternalmedia}}
         <!-- External Media Privacy Disclosure Gate (Closes mod_videotrack/VTRK-PRIV-002 / Issue #12) -->
         <div id="vt-external-consent-gate" class="vt-external-consent-gate" role="region" aria-labelledby="vt-external-consent-title">
@@ -237,7 +242,7 @@
         {{^isgdrive}}
         {{#showresumebutton}}
             <!-- Resume Overlay -->
-            <div id="vt-resume-overlay" style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 10;">
+            <div id="vt-resume-overlay" style="position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 28;">
                 <button type="button" id="vt-resume-btn">
                     <i class="fa fa-play"></i> {{ resumebtntext }}
                 </button>
@@ -327,13 +332,27 @@
         <div id="vt-custom-captions" class="vt-custom-captions"></div>
 
         {{^isgdrive}}
+        {{#showprogressbar}}
+        <!-- Middle-Left Viewing Progress Condition / Completion Overlay -->
+        <div id="vt-progress-overlay" class="vt-progress-overlay{{#iscompleted}}{{^isfree}} vt-is-completed{{/isfree}}{{/iscompleted}}" data-success-msg="{{successmsg}}" role="status" aria-live="polite">
+            <div class="vt-progress-overlay-header">
+                <h4 class="vt-progress-overlay-title">{{ progresstitle }}</h4>
+                <span id="vt-progress-text" class="vt-progress-overlay-pill">{{#currentpercent}}{{currentpercent}}{{/currentpercent}}{{^currentpercent}}0{{/currentpercent}}%</span>
+            </div>
+            <p id="vt-progress-overlay-desc" class="vt-progress-overlay-desc">{{#iscompleted}}{{^isfree}}{{ successmsg }}{{/isfree}}{{#isfree}}{{{ progresshint }}}{{/isfree}}{{/iscompleted}}{{^iscompleted}}{{{ progresshint }}}{{/iscompleted}}</p>
+        </div>
+        {{/showprogressbar}}
+
         <!-- Custom Controls (HeyGen Style) -->
         <div class="vt-custom-controls" id="vt-custom-controls">
             <!-- Progress Bar Row -->
             <div class="vt-progress-container">
-                <input type="range" id="vt-seek-slider" class="vt-seek-slider" min="0" max="100" value="0" step="0.1">
+                <input type="range" id="vt-seek-slider" class="vt-seek-slider" min="0" max="100" value="{{#showresumebutton}}{{currentpercent}}{{/showresumebutton}}{{^showresumebutton}}0{{/showresumebutton}}" step="0.1" data-highest-percent="{{#currentpercent}}{{currentpercent}}{{/currentpercent}}{{^currentpercent}}0{{/currentpercent}}"{{#progresstitle}} aria-label="{{progresstitle}}"{{/progresstitle}}>
+                {{#showtargetmarker}}
+                <span id="vt-target-marker" class="vt-target-marker" style="left: {{targetmarkerleft}};" title="{{targetpercent}}%" aria-hidden="true"></span>
+                {{/showtargetmarker}}
                 <!-- Reaction Markers Container -->
-                <div id="vt-reaction-markers" style="position: absolute; bottom: 18px; left: 0; width: 100%; pointer-events: none; z-index: 20;"></div>
+                <div id="vt-reaction-markers" style="position: absolute; bottom: 16px; left: 0; width: 100%; pointer-events: none; z-index: 20;"></div>
             </div>
             <!-- Buttons Row -->
             <div class="vt-controls-row">
@@ -381,10 +400,11 @@
         </div>
         {{/isgdrive}}
 
-        <!-- Progress Interface -->
-        <div>
+        {{#isgdrive}}
+        <!-- Fallback Progress Interface (Google Drive embeds without custom timeline) -->
+        <div class="vt-gdrive-progress-wrap">
             {{^showprogressbar}}
-                <div class="text-muted small mt-2" style="display: flex; align-items: center; justify-content: center; gap: 8px; background-color: #f8fafc; padding: 14px 20px; border-radius: 8px; border: 1px solid #e2e8f0;">
+                <div class="text-muted small" style="display: flex; align-items: center; justify-content: center; gap: 8px; background-color: #f8fafc; padding: 14px 20px; border-radius: 8px; border: 1px solid #e2e8f0;">
                     <i class="fa fa-info-circle" style="color: #64748b; font-size: 1.2em;"></i>
                     <span style="color: #475569; font-weight: 500;">{{{ gdrivenotrack }}}</span>
                 </div>
@@ -406,6 +426,7 @@
             </div>
             {{/showprogressbar}}
         </div>
+        {{/isgdrive}}
 
         {{#hastranscription}}
         <details id="vt-transcription-details" class="vt-transcription">
@@ -450,14 +471,24 @@ require(['jquery', 'core/ajax'], function($, ajax) {
     };
 
     var applyPopupSizing = function(card) {
-        document.documentElement.style.overflowY = 'auto';
-        document.body.style.overflowY = 'auto';
-        document.body.style.padding = '8px 10px 12px 10px';
-        if (card && window.frameElement && window.parent.innerWidth <= 768) {
-            var popH = Math.ceil(card.offsetHeight) + 24;
-            if (popH > 220) {
+        var isMobile = window.parent && window.parent.innerWidth <= 768;
+        document.documentElement.style.overflow = 'hidden';
+        document.body.style.overflow = 'hidden';
+        document.body.style.padding = isMobile ? '8px 10px 12px 10px' : '14px 16px 16px 16px';
+        if (!card) {
+            return;
+        }
+        var padY = isMobile ? 20 : 30;
+        var popH = Math.ceil(card.offsetHeight) + padY;
+        if (popH > 220) {
+            if (window.frameElement) {
                 window.frameElement.style.height = popH + 'px';
             }
+            window.parent.postMessage({
+                type: 'vt-resize',
+                cmid: "{{cmid}}",
+                height: popH
+            }, window.location.origin);
         }
     };
 
@@ -537,6 +568,7 @@ require(['jquery', 'core/ajax'], function($, ajax) {
         var isYouTube = {{#isyoutube}}true{{/isyoutube}}{{^isyoutube}}false{{/isyoutube}};
 
         $('#vt-resume-overlay').fadeOut();
+        $('.vt-player-wrapper').removeClass('vt-has-resume-overlay');
 
         if (!isYouTube) {
             var video = document.getElementById('videotrack-player');
@@ -681,9 +713,14 @@ require(['jquery', 'core/ajax'], function($, ajax) {
         if (video) {
             video.addEventListener('play', function() {
                 $('#vt-resume-overlay').fadeOut();
+                $('.vt-player-wrapper').removeClass('vt-has-resume-overlay');
             });
-            video.addEventListener('loadedmetadata', syncParentIframeHeight);
-            video.addEventListener('loadeddata', syncParentIframeHeight);
+            var markMetaLoaded = function() {
+                $('.vt-html5-container').addClass('vt-meta-loaded');
+                syncParentIframeHeight();
+            };
+            video.addEventListener('loadedmetadata', markMetaLoaded);
+            video.addEventListener('loadeddata', markMetaLoaded);
         }
     }
 });

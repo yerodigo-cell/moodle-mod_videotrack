@@ -13,7 +13,8 @@
   3. **Player embedded directly on course page:** Embeds the full interactive player inline on the course page with automatic height synchronization and quick teacher shortcuts for Settings and Progress Report.
 * **Focus Mode (Auto-Pause on Tab/Window Switch):** When enabled, automatically pauses video playback whenever the student switches browser tabs or application windows, displaying a live status indicator in the card header.
 * **Playback Control (No Forwarding):** Prevents students from skipping ahead past their furthest watched timestamp when a required completion percentage is active.
-* **Smart Streaming-Style Resume:** Remembers each student's exact playback position (`highesttime` and `highestpercent`) and displays a *"Resume from MM:SS"* overlay across sessions.
+* **In-Player Viewing Progress & Target Marker:** Displays a dual-layer progress timeline directly on the playback bar (marking current playback, furthest watched range when rewinding, and a discreet target-percentage marker) paired with a flush-left translucent status tab showing the accumulated percentage pill and completion status on hover or pause.
+* **Smart Streaming-Style Resume:** Remembers each student's exact playback position (`highesttime` and `highestpercent`) and displays a one-click *"Resume"* overlay across sessions (plus a frosted-glass manual timestamp hint for Google Drive embeds).
 * **Unified Subtitles & Captions (`CC`):** Built-in support for uploading **WebVTT (`.vtt`)** and **SubRip (`.srt`)** subtitle files, rendered uniformly across Chrome, Safari, Firefox, Edge, and mobile browsers.
 * **Accessible Video Transcription (`.txt` / `<details>`):** Teachers can upload a plain-text (`.txt`) transcription file rendered below the player inside a native, keyboard- and screen-reader-friendly HTML `<details>` accordion across all video sources (including YouTube and Google Drive) and display modes, with automatic encoding/line-ending normalization and Moodle backup/restore support.
 * **Interactive Emoji Reactions:** Students can react in real time using a floating emoji bar, placing visual reaction markers along the video timeline.
@@ -32,7 +33,7 @@
 2. Click **Add an activity or resource** and select **VideoTrack**.
 3. Enter an **Activity name** and either paste a **Video URL (External)** or upload a **Video File (Local)**.
 4. *(Optional)* Upload a `.vtt` or `.srt` subtitle file under **Captions (VTT or SRT file)**.
-5. *(Optional)* Upload a `.txt` transcription file under **Transcription (TXT file)** to display a collapsible **Transcription** area (`<details>`) below the progress bar (closed by default, keyboard/screen-reader accessible, and synced with popup/inline iframe sizing).
+5. *(Optional)* Upload a `.txt` transcription file under **Transcription (TXT file)** to display a collapsible **Transcription** area (`<details>`) in the card footer below the player (closed by default, keyboard/screen-reader accessible, and synced with popup/inline iframe sizing).
 
 ### 2. Configuring Display and Playback Options
 Under the **Display and playback** section:

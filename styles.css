@@ -12,6 +12,7 @@
 /* Main Centered Single-Card Container */
 .videotrack-card {
     --vt-accent: #0ea5e9;
+    --vt-accent-soft: rgba(14, 165, 233, 0.55);
     max-width: 1024px;
     width: 100%;
     margin: 24px auto 32px auto;
@@ -505,9 +506,17 @@
 
 /* Card Footer (15px horizontal padding matches .vt-custom-controls for exact bar alignment) */
 .vt-card-footer {
-    padding: 18px 15px 24px 15px;
+    padding: 16px 15px;
     background-color: #fff;
     border-top: 1px solid #f1f5f9;
+}
+
+.vt-card-footer:empty {
+    display: none;
+}
+
+.vt-gdrive-progress-wrap {
+    margin-top: 4px;
 }
 
 /* Collapsible Accessible Video Transcription (<details>) */
@@ -617,13 +626,18 @@
     box-shadow: inset 0 -1px 2px rgba(0, 0, 0, 0.12);
 }
 
+.vt-html5-container:not(.vt-meta-loaded) {
+    aspect-ratio: 16 / 9;
+}
+
+.vt-player-wrapper #vt-resume-btn,
 #vt-resume-btn {
     background-color: #14283b;
     color: #fff;
     border: none;
     border-radius: 999px;
-    padding: 14px 36px;
-    font-size: 20px;
+    padding: 12px 28px;
+    font-size: 18px;
     font-weight: 700;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
     box-shadow: 0 4px 15px rgba(0, 0, 0, 0.5);
@@ -632,7 +646,7 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 12px;
+    gap: 10px;
     white-space: nowrap;
     text-decoration: none;
 }
@@ -675,7 +689,7 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 10px;
-    margin-bottom: 18px;
+    margin-bottom: 0;
     position: relative;
     z-index: 50;
 }
@@ -792,8 +806,7 @@ video::cue {
 
 /* Gently lift subtitles when controls are visible so they don't cover the seek bar */
 .vt-player-wrapper.vt-active-controls .vt-custom-captions,
-.vt-player-wrapper.vt-is-paused .vt-custom-captions,
-.vt-player-wrapper:hover .vt-custom-captions {
+.vt-player-wrapper.vt-is-paused .vt-custom-captions {
     bottom: 64px;
 }
 
@@ -818,7 +831,7 @@ video::cue {
 }
 
 #vt-reaction-markers {
-    bottom: 18px !important;
+    bottom: 16px !important;
     opacity: 0;
     transition: opacity 0.3s ease;
 }
@@ -831,9 +844,104 @@ video::cue {
     text-shadow: none !important;
 }
 
-.vt-player-wrapper:hover #vt-reaction-markers,
+.vt-player-wrapper.vt-active-controls #vt-reaction-markers,
 .vt-player-wrapper.vt-is-paused #vt-reaction-markers {
     opacity: 1;
+}
+
+/* Middle-Left Viewing Progress Condition / Completion Overlay (flush left tab) */
+.vt-player-wrapper .vt-progress-overlay,
+.vt-progress-overlay {
+    position: absolute;
+    top: 50%;
+    left: 0;
+    transform: translateY(-50%);
+    max-width: 285px;
+    padding: 13px 16px;
+    border-radius: 0 12px 12px 0;
+    background: linear-gradient(90deg, rgba(15, 23, 42, 0.52) 0%, rgba(30, 41, 59, 0.36) 100%);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-left: 0;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.15);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    pointer-events: none;
+    user-select: none;
+    z-index: 26;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.28s ease, visibility 0.28s ease;
+}
+
+.vt-player-wrapper.vt-is-paused .vt-progress-overlay,
+.vt-player-wrapper.vt-active-controls .vt-progress-overlay {
+    opacity: 1;
+    visibility: visible;
+}
+
+.vt-player-wrapper.vt-awaiting-external-media .vt-progress-overlay {
+    opacity: 0 !important;
+    visibility: hidden !important;
+}
+
+.vt-progress-overlay-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 6px;
+}
+
+.vt-progress-overlay-title {
+    margin: 0;
+    font-size: 1.04rem;
+    font-weight: 700;
+    color: #fff;
+    line-height: 1.22;
+    letter-spacing: -0.01em;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+.vt-progress-overlay-pill,
+#vt-progress-text.vt-progress-overlay-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.18);
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    color: #fff !important;
+    font-size: 0.76rem;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+    white-space: nowrap;
+    flex-shrink: 0;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease;
+}
+
+.vt-progress-overlay.vt-is-completed .vt-progress-overlay-pill,
+.vt-progress-overlay.vt-is-completed #vt-progress-text.vt-progress-overlay-pill {
+    background: rgba(16, 185, 129, 0.36);
+    border-color: rgba(110, 231, 183, 0.55);
+    color: #ecfdf5 !important;
+}
+
+.vt-progress-overlay-desc {
+    margin: 0;
+    font-size: 0.88rem;
+    font-weight: 400;
+    color: rgba(255, 255, 255, 0.96);
+    line-height: 1.4;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+
+.vt-progress-overlay-desc strong {
+    font-weight: 700;
+    color: #fff;
 }
 
 /* Custom Controls */
@@ -842,7 +950,7 @@ video::cue {
     bottom: 0;
     left: 0;
     width: 100%;
-    background: linear-gradient(to top, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.5) 50%, transparent 100%);
+    background: linear-gradient(to top, rgba(0, 0, 0, 0.85) 0%, rgba(0, 0, 0, 0.5) 52%, transparent 100%);
     display: flex;
     flex-direction: column;
     padding: 30px 15px 10px;
@@ -859,8 +967,24 @@ video::cue {
 
 .vt-progress-container {
     width: 100%;
+    height: 14px;
+    display: flex;
+    align-items: center;
     position: relative;
-    margin-bottom: 8px;
+    margin-bottom: 6px;
+}
+
+.vt-target-marker {
+    position: absolute;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 3px;
+    height: 10px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.94);
+    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.45), 0 1px 3px rgba(0, 0, 0, 0.5);
+    pointer-events: none;
+    z-index: 2;
 }
 
 .vt-controls-row {
@@ -921,26 +1045,28 @@ video::cue {
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
 }
 
+.videotrack-card .vt-seek-slider,
 .vt-seek-slider {
     -webkit-appearance: none;
     appearance: none;
+    display: block;
     width: 100%;
     height: 4px;
-    background: linear-gradient(to right, #fff var(--vt-progress, 0%), rgba(255, 255, 255, 0.3) var(--vt-progress, 0%));
+    background:
+        linear-gradient(
+            to right,
+            var(--vt-accent, #0ea5e9) 0%,
+            var(--vt-accent, #0ea5e9) var(--vt-progress, 0%),
+            var(--vt-accent-soft, rgba(14, 165, 233, 0.55)) var(--vt-progress, 0%),
+            var(--vt-accent-soft, rgba(14, 165, 233, 0.55)) var(--vt-max-progress, 0%),
+            rgba(255, 255, 255, 0.25) var(--vt-max-progress, 0%),
+            rgba(255, 255, 255, 0.25) 100%
+        );
     border-radius: 2px;
     outline: none;
     cursor: pointer;
     margin: 0;
     padding: 0;
-}
-
-.videotrack-card.vt-has-custom-accent .vt-seek-slider {
-    background:
-        linear-gradient(
-            to right,
-            var(--vt-accent, #fff) var(--vt-progress, 0%),
-            rgba(255, 255, 255, 0.3) var(--vt-progress, 0%)
-        );
 }
 
 .vt-seek-slider::-webkit-slider-thumb {
@@ -1056,8 +1182,8 @@ video::cue {
 }
 
 .videotrack-card.vt-in-popup {
-    max-width: 820px;
-    margin: 4px auto;
+    max-width: 828px;
+    margin: 0 auto;
 }
 
 .vt-course-inline-embed {
@@ -1183,11 +1309,12 @@ video::cue {
     overscroll-behavior: contain;
 }
 
+body .vt-course-modal-dialog,
 .vt-course-modal-dialog {
     width: 100%;
-    max-width: 900px;
-    height: 92vh;
-    max-height: 860px;
+    max-width: 860px;
+    height: auto;
+    max-height: 92vh;
     background: #fff;
     border-radius: 16px;
     overflow: hidden;
@@ -1221,17 +1348,21 @@ video::cue {
     padding: 0 6px;
 }
 
+body .vt-course-modal-body,
 .vt-course-modal-body {
     width: 100%;
-    flex: 1;
+    flex: 0 1 auto;
     min-height: 0;
+    max-height: calc(92vh - 53px);
     background: #fff;
-    overflow: hidden;
+    overflow-x: hidden;
+    overflow-y: auto;
 }
 
+body .vt-course-modal-body iframe,
 .vt-course-modal-body iframe {
     width: 100%;
-    height: 100%;
+    height: 590px;
     border: 0;
     display: block;
 }
@@ -1298,9 +1429,8 @@ video::cue {
     }
 
     .vt-player-wrapper.vt-active-controls .vt-custom-captions,
-    .vt-player-wrapper.vt-is-paused .vt-custom-captions,
-    .vt-player-wrapper:hover .vt-custom-captions {
-        bottom: 40px !important;
+    .vt-player-wrapper.vt-is-paused .vt-custom-captions {
+        bottom: 42px !important;
     }
 
     .vt-caption-box {
@@ -1310,13 +1440,52 @@ video::cue {
         border-radius: 5px !important;
     }
 
+    .vt-player-wrapper .vt-progress-overlay,
+    .vt-progress-overlay {
+        left: 0 !important;
+        max-width: 225px !important;
+        padding: 9px 12px !important;
+        border-radius: 0 10px 10px 0 !important;
+    }
+
+    .vt-player-wrapper.vt-has-resume-overlay .vt-progress-overlay {
+        top: 10px !important;
+        transform: none !important;
+    }
+
+    .vt-progress-overlay-header {
+        gap: 6px !important;
+        margin-bottom: 3px !important;
+    }
+
+    .vt-progress-overlay-title {
+        font-size: 0.86rem !important;
+    }
+
+    .vt-progress-overlay-pill,
+    #vt-progress-text.vt-progress-overlay-pill {
+        padding: 2px 7px !important;
+        font-size: 0.68rem !important;
+    }
+
+    .vt-progress-overlay-desc {
+        font-size: 0.75rem !important;
+        line-height: 1.34 !important;
+    }
+
     /* Compact controls bar on mobile so it doesn't push subtitles up */
     .vt-custom-controls {
         padding: 16px 10px 6px !important;
     }
 
     .vt-progress-container {
+        height: 12px !important;
         margin-bottom: 4px !important;
+    }
+
+    .vt-target-marker {
+        width: 2px !important;
+        height: 8px !important;
     }
 
     .vt-ctrl-btn {
@@ -1330,7 +1499,7 @@ video::cue {
     }
 
     #vt-reaction-markers {
-        bottom: 12px !important;
+        bottom: 14px !important;
     }
 
     #vt-reaction-markers > div {
@@ -1339,12 +1508,12 @@ video::cue {
 
     /* Compact emoji reaction buttons and footer on mobile */
     .vt-card-footer {
-        padding: 12px 12px 16px 12px !important;
+        padding: 12px !important;
     }
 
     .vt-reaction-bar {
         gap: 6px !important;
-        margin-bottom: 12px !important;
+        margin-bottom: 0 !important;
     }
 
     .vt-react-btn {
@@ -1383,13 +1552,16 @@ video::cue {
         max-height: 90vh !important;
     }
 
+    body .vt-course-modal-body,
     .vt-course-modal-body {
         flex: 0 1 auto !important;
+        max-height: calc(90vh - 48px) !important;
     }
 
+    body .vt-course-modal-body iframe,
     .vt-course-modal-body iframe {
-        height: 450px;
-        max-height: 78vh;
+        height: 360px;
+        max-height: none;
     }
 }
 

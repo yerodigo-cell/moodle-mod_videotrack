@@ -2,7 +2,13 @@
 
 All notable changes to this project are documented in this file.
 
-## [1.7.5] - 2026-12-21
+## [1.7.5] - 2026-12-22
+
+### Player UI & UX Enhancements
+* **Integrated In-Player Viewing Progress, Flush-Left Status Tab & Auto-Sized Popup Modal (`2026122200`):**
+  * Moved viewing progress tracking directly into the custom player timeline (`#vt-seek-slider` in `templates/player.mustache`, `styles.css`, `view.php`, `amd/src/controls.js`, `amd/src/tracker.js`) with a dual-layer accent gradient (`--vt-progress` solid accent for current playback and `--vt-accent-soft` translucent accent preserving the furthest watched range when rewinding) and a discreet target-percentage marker (`#vt-target-marker`) that fades out automatically upon completion, retaining the footer progress bar solely as a fallback for Google Drive embeds without custom controls.
+  * Added a flush-left translucent frosted-glass status tab (`#vt-progress-overlay`) inside the video frame—shown when paused or on pointer/touch activity—featuring a live accumulated percentage pill (`#vt-progress-text`) alongside the watch requirement and transitioning dynamically to the localized completion message (`successmsg`) with an emerald pill once server-verified completion is recorded.
+  * Simplified the localized resume button label (`resumebutton` in `lang/en/videotrack.php` and `lang/es/videotrack.php`) to *"Resume"* / *"Reanudar"* and enabled dynamic content-fitted height synchronization for desktop and mobile course popup modals (`applyPopupSizing` in `templates/player.mustache`, `amd/src/course.js`, and `styles.css`) to eliminate excess bottom whitespace.
 
 ### Concurrency & Progress Integrity Fixes
 * **Serialised Concurrent Learner Progress, Token, View & Reaction Writes (`PR #13` / `2026122101`):**

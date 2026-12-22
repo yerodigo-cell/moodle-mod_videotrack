@@ -486,9 +486,14 @@ define(['core/str'], function(str) {
             if (e.data.type === 'vt-resize') {
                 var cid = parseInt(e.data.cmid, 10);
                 var h = Number(e.data.height);
-                var f = cid > 0 ? document.getElementById('vt-inline-iframe-' + cid) : null;
-                if (f && e.source === f.contentWindow && isFinite(h) && h > 200) {
-                    f.style.height = Math.min(2500, Math.ceil(h)) + 'px';
+                if (cid > 0 && isFinite(h) && h > 200) {
+                    var inl = document.getElementById('vt-inline-iframe-' + cid);
+                    var pop = document.getElementById('vt-popup-iframe-' + cid);
+                    var targetFrame = (inl && e.source === inl.contentWindow) ? inl
+                        : ((pop && e.source === pop.contentWindow) ? pop : null);
+                    if (targetFrame) {
+                        targetFrame.style.height = Math.min(2500, Math.ceil(h)) + 'px';
+                    }
                 }
             } else if (e.data.type === 'vt-progress') {
                 updateCardProgressUI(parseInt(e.data.cmid, 10), Number(e.data.percent));

@@ -31,6 +31,7 @@ define(['jquery', 'core/str'], function($, str) {
             var customCaptions = $('#vt-custom-captions');
             var fullscreenBtn = $('#vt-fullscreen-btn');
             var seekSlider = $('#vt-seek-slider');
+            var progressText = $('#vt-progress-text');
             var timeDisplay = $('#vt-time-display');
             var wrapper = $('.vt-player-wrapper')[0];
             var video = document.getElementById('videotrack-player');
@@ -39,6 +40,39 @@ define(['jquery', 'core/str'], function($, str) {
 
             // Start in paused visual state so controls are visible initially
             $(wrapper).addClass('vt-is-paused');
+
+            var getHighestProgressPercent = function() {
+                if (typeof window.videotrackHighestPercent === 'number' && !isNaN(window.videotrackHighestPercent)) {
+                    return Math.min(100, Math.max(0, window.videotrackHighestPercent));
+                }
+                var attrVal = Number(seekSlider.attr('data-highest-percent'));
+                if (!isNaN(attrVal)) {
+                    return Math.min(100, Math.max(0, attrVal));
+                }
+                return Number(progressText.text().replace('%', '')) || 0;
+            };
+
+            var syncSliderVisuals = function(thumbPct) {
+                var clampedThumb = Math.min(100, Math.max(0, Number(thumbPct) || 0));
+                var highestPct = getHighestProgressPercent();
+                var maxFillPct = Math.max(clampedThumb, highestPct);
+                seekSlider.css({
+                    '--vt-progress': clampedThumb + '%',
+                    '--vt-max-progress': maxFillPct + '%'
+                });
+            };
+
+            window.videotrackSyncProgressBar = function() {
+                if ($('#vt-resume-overlay').is(':visible')) {
+                    var resumePct = getHighestProgressPercent();
+                    seekSlider.val(resumePct);
+                    syncSliderVisuals(resumePct);
+                    return;
+                }
+                syncSliderVisuals(seekSlider.val());
+            };
+
+            syncSliderVisuals(seekSlider.val());
 
             var parseTimestamp = function(timeStr) {
                 var clean = $.trim(timeStr).replace(',', '.');
@@ -133,9 +167,9 @@ define(['jquery', 'core/str'], function($, str) {
             var updateTimeUI = function(currentTime, duration) {
                 var isResumeActive = $('#vt-resume-overlay').is(':visible');
                 if (isResumeActive) {
-                    var targetPercent = Number($('#vt-progress-text').text().replace('%', '')) || 0;
+                    var targetPercent = getHighestProgressPercent();
                     seekSlider.val(targetPercent);
-                    seekSlider.css('--vt-progress', targetPercent + '%');
+                    syncSliderVisuals(targetPercent);
                     var targetTime = duration > 0 ? (targetPercent / 100) * duration : 0;
                     var hasHrs = duration >= 3600;
                     timeDisplay.text(formatTime(targetTime, hasHrs) + ' / ' + formatTime(duration, hasHrs));
@@ -145,10 +179,12 @@ define(['jquery', 'core/str'], function($, str) {
                 if (!isSeeking && duration > 0) {
                     var pct = (currentTime / duration) * 100;
                     seekSlider.val(pct);
-                    seekSlider.css('--vt-progress', pct + '%');
+                    syncSliderVisuals(pct);
                 }
                 var hasHours = duration >= 3600;
-                timeDisplay.text(formatTime(currentTime, hasHours) + ' / ' + formatTime(duration, hasHours));
+                if (!isSeeking) {
+                    timeDisplay.text(formatTime(currentTime, hasHours) + ' / ' + formatTime(duration, hasHours));
+                }
             };
 
             var renderActiveCues = function() {
@@ -287,10 +323,11 @@ define(['jquery', 'core/str'], function($, str) {
             var onSeek = function() {
                 if ($('#vt-resume-overlay').is(':visible')) {
                     $('#vt-resume-overlay').fadeOut(150);
+                    $(wrapper).removeClass('vt-has-resume-overlay');
                 }
                 var percent = clampSeekPercent(seekSlider.val());
                 seekSlider.val(percent);
-                seekSlider.css('--vt-progress', percent + '%');
+                syncSliderVisuals(percent);
                 if (isYouTube && window.ytPlayer) {
                     var duration = window.ytPlayer.getDuration();
                     if (duration > 0) {
@@ -342,7 +379,13 @@ define(['jquery', 'core/str'], function($, str) {
                 clearTimeout(seekIdleTimer);
                 var clampedPct = clampSeekPercent($(this).val());
                 $(this).val(clampedPct);
-                seekSlider.css('--vt-progress', clampedPct + '%');
+                syncSliderVisuals(clampedPct);
+                var dur = getPlayerDuration();
+                if (dur > 0) {
+                    var previewTime = (clampedPct / 100) * dur;
+                    var hasHrs = dur >= 3600;
+                    timeDisplay.text(formatTime(previewTime, hasHrs) + ' / ' + formatTime(dur, hasHrs));
+                }
                 seekIdleTimer = setTimeout(function() {
                     isSeeking = false;
                 }, 1200);
@@ -471,27 +514,38 @@ define(['jquery', 'core/str'], function($, str) {
                 }, 300);
             }
 
+            var isPlayerActive = function() {
+                if (isYouTube && window.ytPlayer && window.ytPlayer.getPlayerState) {
+                    return (window.ytPlayer.getPlayerState() === 1);
+                }
+                if (video) {
+                    return !video.paused;
+                }
+                return false;
+            };
+
             // Show/hide controls smoothly (Touch & Mouse)
             var controlTimeout;
             var wakeControls = function() {
                 $(wrapper).addClass('vt-active-controls');
                 clearTimeout(controlTimeout);
 
-                var isPlaying = false;
-                if (isYouTube && window.ytPlayer && window.ytPlayer.getPlayerState) {
-                    isPlaying = (window.ytPlayer.getPlayerState() === 1);
-                } else if (video) {
-                    isPlaying = !video.paused;
-                }
-
-                if (isPlaying) {
+                if (isPlayerActive()) {
                     controlTimeout = setTimeout(function() {
-                        $(wrapper).removeClass('vt-active-controls');
+                        if (!isSeeking) {
+                            $(wrapper).removeClass('vt-active-controls');
+                        }
                     }, 3000);
                 }
             };
 
-            $(wrapper).on('mousemove touchstart click', wakeControls);
+            $(wrapper).on('mouseenter mousemove touchstart click', wakeControls);
+            $(wrapper).on('mouseleave', function() {
+                clearTimeout(controlTimeout);
+                if (isPlayerActive() && !isSeeking) {
+                    $(wrapper).removeClass('vt-active-controls');
+                }
+            });
             if (video) {
                 $(video).on('play', wakeControls);
                 $(video).on('pause', wakeControls);
