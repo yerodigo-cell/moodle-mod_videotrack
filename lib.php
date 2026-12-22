@@ -1061,16 +1061,29 @@ function videotrack_record_external_media_consent(int $userid, string $providerk
     if (preg_match('/^[a-z0-9.:-]+$/', $providerkey) !== 1 || strlen($providerkey) > 128) {
         return false;
     }
-    $raw = (string)get_user_preferences('mod_videotrack_external_consent', '', $userid);
-    $items = array_values(array_unique(array_filter(array_map('trim', explode(',', $raw)), 'strlen')));
-    if (!in_array($providerkey, $items, true)) {
-        $items[] = $providerkey;
+
+    $lock = \mod_videotrack\local\progress_lock::acquire_key(
+        'consent_' . $userid,
+        \mod_videotrack\local\progress_lock::VIEW_TIMEOUT
+    );
+    if (!$lock) {
+        return false;
     }
-    // Cap list length so stored CSV always fits cleanly inside Moodle's user_preferences.value column.
-    while (count($items) > 35 || strlen(implode(',', $items)) > 1000) {
-        array_shift($items);
+
+    try {
+        $raw = (string)get_user_preferences('mod_videotrack_external_consent', '', $userid);
+        $items = array_values(array_unique(array_filter(array_map('trim', explode(',', $raw)), 'strlen')));
+        if (!in_array($providerkey, $items, true)) {
+            $items[] = $providerkey;
+        }
+        // Cap list length so stored CSV always fits cleanly inside Moodle's user_preferences.value column.
+        while (count($items) > 35 || strlen(implode(',', $items)) > 1000) {
+            array_shift($items);
+        }
+        set_user_preference('mod_videotrack_external_consent', implode(',', $items), $userid);
+    } finally {
+        $lock->release();
     }
-    set_user_preference('mod_videotrack_external_consent', implode(',', $items), $userid);
     return true;
 }
 
@@ -1152,56 +1165,71 @@ function videotrack_create_playback_session(
         $anchor = (int)floor(($prevpercent / 100.0) * $duration);
     }
 
-    // Prune stale sessions older than 12 hours for this user/activity.
-    $DB->delete_records_select(
-        'videotrack_sessions',
-        'videotrackid = :videotrackid AND userid = :userid AND timemodified < :cutoff',
-        [
-            'videotrackid' => $videotrack->id,
-            'userid' => $userid,
-            'cutoff' => $now - 43200,
-        ]
+    $videotrackid = (int)$videotrack->id;
+    $sessionkey = bin2hex(random_bytes(24));
+    $lock = \mod_videotrack\local\progress_lock::acquire(
+        $videotrackid,
+        $userid,
+        \mod_videotrack\local\progress_lock::VIEW_TIMEOUT
     );
 
-    // Carry forward verified local stream proof within the current video version so browser HTTP cache reloads work seamlessly.
-    $existing = array_values($DB->get_records(
-        'videotrack_sessions',
-        ['videotrackid' => $videotrack->id, 'userid' => $userid],
-        'id DESC'
-    ));
-    $streamedat = 0;
-    $vttimemodified = isset($videotrack->timemodified) ? (int)$videotrack->timemodified : 0;
-    foreach ($existing as $idx => $oldsession) {
-        if ($streamedat === 0 && (int)$oldsession->streamedat >= max(1, $vttimemodified)) {
-            $streamedat = (int)$oldsession->streamedat;
+    try {
+        \mod_videotrack\local\progress_lock::mark_primary('videotrack_sessions');
+
+        // Prune stale sessions older than 12 hours for this user/activity.
+        $DB->delete_records_select(
+            'videotrack_sessions',
+            'videotrackid = :videotrackid AND userid = :userid AND timemodified < :cutoff',
+            [
+                'videotrackid' => $videotrackid,
+                'userid' => $userid,
+                'cutoff' => $now - 43200,
+            ]
+        );
+
+        // Carry forward verified local stream proof within the current video version so browser HTTP cache reloads work seamlessly.
+        $existing = array_values($DB->get_records(
+            'videotrack_sessions',
+            ['videotrackid' => $videotrackid, 'userid' => $userid],
+            'id DESC'
+        ));
+        $streamedat = 0;
+        $vttimemodified = isset($videotrack->timemodified) ? (int)$videotrack->timemodified : 0;
+        foreach ($existing as $idx => $oldsession) {
+            if ($streamedat === 0 && (int)$oldsession->streamedat >= max(1, $vttimemodified)) {
+                $streamedat = (int)$oldsession->streamedat;
+            }
+            // Keep at most 4 prior recent sessions (such as open tabs) per user/activity.
+            if ($idx >= 4) {
+                $DB->delete_records('videotrack_sessions', ['id' => $oldsession->id]);
+            }
         }
-        // Keep at most 4 prior recent sessions (e.g. open tabs) per user/activity.
-        if ($idx >= 4) {
-            $DB->delete_records('videotrack_sessions', ['id' => $oldsession->id]);
+
+        $record = (object) [
+            'videotrackid' => $videotrackid,
+            'userid' => $userid,
+            'sessionkey' => $sessionkey,
+            'anchorposition' => $anchor,
+            'verifiedposition' => $anchor,
+            'clockanchorpos' => $anchor,
+            'clockanchortime' => 0,
+            'activegrant' => null,
+            'grantposition' => $anchor,
+            'prevgrant' => null,
+            'prevgrantposition' => $anchor,
+            'grantexpires' => 0,
+            'lasttokenat' => 0,
+            'lastgrantspan' => 0,
+            'streamedat' => $streamedat,
+            'timecreated' => $now,
+            'timemodified' => $now,
+        ];
+        $DB->insert_record('videotrack_sessions', $record);
+    } finally {
+        if ($lock) {
+            $lock->release();
         }
     }
-
-    $sessionkey = bin2hex(random_bytes(24));
-    $record = (object) [
-        'videotrackid' => (int)$videotrack->id,
-        'userid' => $userid,
-        'sessionkey' => $sessionkey,
-        'anchorposition' => $anchor,
-        'verifiedposition' => $anchor,
-        'clockanchorpos' => $anchor,
-        'clockanchortime' => 0,
-        'activegrant' => null,
-        'grantposition' => $anchor,
-        'prevgrant' => null,
-        'prevgrantposition' => $anchor,
-        'grantexpires' => 0,
-        'lasttokenat' => 0,
-        'lastgrantspan' => 0,
-        'streamedat' => $streamedat,
-        'timecreated' => $now,
-        'timemodified' => $now,
-    ];
-    $DB->insert_record('videotrack_sessions', $record);
 
     return $sessionkey;
 }
@@ -1222,16 +1250,19 @@ function videotrack_record_local_video_stream(int $videotrackid, int $userid, ?i
     }
 
     $now = $now ?? time();
-    $sessions = $DB->get_records('videotrack_sessions', [
-        'videotrackid' => $videotrackid,
-        'userid' => $userid,
-    ]);
-
-    foreach ($sessions as $session) {
-        $session->streamedat = $now;
-        $session->timemodified = max((int)$session->timemodified, $now);
-        $DB->update_record('videotrack_sessions', $session);
-    }
+    $DB->execute(
+        'UPDATE {videotrack_sessions}
+            SET streamedat = :streamedat,
+                timemodified = CASE WHEN timemodified < :nowcmp THEN :nowval ELSE timemodified END
+          WHERE videotrackid = :videotrackid AND userid = :userid',
+        [
+            'streamedat' => $now,
+            'nowcmp' => $now,
+            'nowval' => $now,
+            'videotrackid' => $videotrackid,
+            'userid' => $userid,
+        ]
+    );
 }
 
 /**
@@ -1262,31 +1293,48 @@ function videotrack_handle_view_progress(
     $ismanualtrack = !empty($videotrack->isgdrive) && $manualtime > 0;
     $istracked = (!$isgdrive || $ismanualtrack);
 
-    $progress = $DB->get_record('videotrack_progress', [
-        'videotrackid' => $videotrack->id,
-        'userid' => $userid,
-    ]);
+    $videotrackid = (int)$videotrack->id;
+    $progress = \mod_videotrack\local\progress_lock::read($videotrackid, $userid);
 
     if ($istracked) {
         if (!$progress) {
-            $progress = new stdClass();
-            $progress->videotrackid = $videotrack->id;
-            $progress->userid = $userid;
-            $progress->highestpercent = 0;
-            $progress->highesttime = 0;
-            $progress->iscompleted = 0;
-            $progress->timecreated = $now;
-            $progress->timemodified = $now;
-            $progress->id = $DB->insert_record('videotrack_progress', $progress);
+            // Create the initial baseline row under the learner's lock so concurrent view and save never collide.
+            $lock = \mod_videotrack\local\progress_lock::acquire(
+                $videotrackid,
+                $userid,
+                \mod_videotrack\local\progress_lock::VIEW_TIMEOUT
+            );
+            if ($lock) {
+                try {
+                    $progress = \mod_videotrack\local\progress_lock::read($videotrackid, $userid);
+                    if (!$progress) {
+                        $progress = new stdClass();
+                        $progress->videotrackid = $videotrackid;
+                        $progress->userid = $userid;
+                        $progress->highestpercent = 0;
+                        $progress->highesttime = 0;
+                        $progress->iscompleted = 0;
+                        $progress->timecreated = $now;
+                        $progress->timemodified = $now;
+                        $progress->id = $DB->insert_record('videotrack_progress', $progress);
+                    }
+                } finally {
+                    $lock->release();
+                }
+            }
         } else if (
             (int)$progress->highestpercent === 0
             && (int)($progress->highesttime ?? 0) === 0
             && empty($progress->iscompleted)
         ) {
-            // Refresh start timestamps for untouched baselines so stale 0% rows cannot be pre-aged.
-            $progress->timecreated = $now;
-            $progress->timemodified = $now;
-            $DB->update_record('videotrack_progress', $progress);
+            // Refresh start timestamps for untouched baselines conditionally so concurrent progress is never overwritten.
+            $DB->execute(
+                'UPDATE {videotrack_progress}
+                    SET timecreated = :timecreated, timemodified = :timemodified
+                  WHERE id = :id AND highestpercent = 0 AND highesttime = 0 AND iscompleted = 0',
+                ['timecreated' => $now, 'timemodified' => $now, 'id' => $progress->id]
+            );
+            $progress = \mod_videotrack\local\progress_lock::read($videotrackid, $userid);
         }
     }
 

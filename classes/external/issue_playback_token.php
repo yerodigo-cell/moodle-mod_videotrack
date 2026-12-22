@@ -30,6 +30,8 @@ use core_external\external_function_parameters;
 use core_external\external_single_structure;
 use core_external\external_value;
 use invalid_parameter_exception;
+use mod_videotrack\local\progress_lock;
+use stdClass;
 
 defined('MOODLE_INTERNAL') || die();
 
@@ -126,55 +128,139 @@ class issue_playback_token extends external_api {
             return self::failure_response();
         }
 
-        $now = time();
-        $session = $DB->get_record('videotrack_sessions', [
-            'sessionkey' => $sessionkey,
-            'videotrackid' => $videotrack->id,
-            'userid' => $USER->id,
-        ]);
-
-        if (!$session || ($now - (int)$session->timemodified) > self::SESSION_MAX_IDLE_SECONDS) {
-            return self::failure_response();
-        }
-
         $targetpercent = (int)$videotrack->targetpercent;
         $duration = videotrack_resolve_authoritative_duration($videotrack, $context->id);
         if ($targetpercent > 0 && $duration <= 0) {
             return self::failure_response();
         }
 
-        // For locally uploaded Moodle video files, require server-recorded pluginfile stream delivery.
-        if (
-            $targetpercent > 0
-            && videotrack_uses_local_video_file($videotrack, $context->id)
-            && (int)$session->streamedat < max(1, (int)($videotrack->timemodified ?? 0))
-        ) {
+        $useslocalfile = ($targetpercent > 0) && videotrack_uses_local_video_file($videotrack, $context->id);
+        $videotrackid = (int)$videotrack->id;
+        $userid = (int)$USER->id;
+
+        $lock = progress_lock::acquire($videotrackid, $userid, progress_lock::SAVE_TIMEOUT);
+        if (!$lock) {
             return self::failure_response();
         }
 
-        $effectiveduration = ($duration > 0) ? $duration : max(60, $currenttime + 15);
-        $segmentlength = save_progress::get_segment_length($effectiveduration);
+        try {
+            $now = time();
+            progress_lock::mark_primary('videotrack_sessions');
+            $session = $DB->get_record('videotrack_sessions', [
+                'sessionkey' => $sessionkey,
+                'videotrackid' => $videotrackid,
+                'userid' => $userid,
+            ]);
 
-        $hasunexpiredgrant = !empty($session->activegrant) && $now <= (int)$session->grantexpires;
+            if (!$session || ($now - (int)$session->timemodified) > self::SESSION_MAX_IDLE_SECONDS) {
+                return self::failure_response();
+            }
 
-        if ($prevtoken === '' || !$hasunexpiredgrant) {
-            // Start or resume lease strictly from the already server-verified playback position.
-            $basepos = min($effectiveduration, max((int)$session->verifiedposition, (int)$session->anchorposition));
-            $nextpos = min($effectiveduration, $basepos + $segmentlength);
-            $span = max(1, $nextpos - $basepos);
+            // For locally uploaded Moodle video files, require server-recorded pluginfile stream delivery.
+            if ($useslocalfile && (int)$session->streamedat < max(1, (int)($videotrack->timemodified ?? 0))) {
+                return self::failure_response();
+            }
+
+            $effectiveduration = ($duration > 0) ? $duration : max(60, $currenttime + 15);
+            $segmentlength = save_progress::get_segment_length($effectiveduration);
+
+            $hasunexpiredgrant = !empty($session->activegrant) && $now <= (int)$session->grantexpires;
+
+            if ($prevtoken === '' || !$hasunexpiredgrant) {
+                // Start or resume lease strictly from the already server-verified playback position.
+                $basepos = min($effectiveduration, max((int)$session->verifiedposition, (int)$session->anchorposition));
+                $nextpos = min($effectiveduration, $basepos + $segmentlength);
+                $span = max(1, $nextpos - $basepos);
+                $rawtoken = bin2hex(random_bytes(16));
+                $expiresat = $now + self::TOKEN_TTL_SECONDS;
+
+                $update = new stdClass();
+                $update->id = $session->id;
+                $update->clockanchorpos = $basepos;
+                $update->clockanchortime = $now;
+                $update->prevgrant = null;
+                $update->prevgrantposition = $basepos;
+                $update->activegrant = hash('sha256', $rawtoken);
+                $update->grantposition = $nextpos;
+                $update->grantexpires = $expiresat;
+                $update->lasttokenat = $now;
+                $update->lastgrantspan = $span;
+                $update->timemodified = $now;
+                $DB->update_record('videotrack_sessions', $update);
+
+                return [
+                    'success' => true,
+                    'playbacktoken' => $rawtoken,
+                    'grantposition' => $nextpos,
+                    'segmentlength' => $segmentlength,
+                    'nextafter' => self::min_elapsed_for_span($span),
+                    'expiresat' => $expiresat,
+                ];
+            }
+
+            if (
+                preg_match('/^[a-f0-9]{32}$/', $prevtoken) !== 1
+                || !hash_equals((string)$session->activegrant, hash('sha256', $prevtoken))
+            ) {
+                return self::failure_response();
+            }
+
+            $prevgrantpos = (int)$session->grantposition;
+
+            // If the final segment is already unlocked, allow refreshing the short-lived token TTL before final flush.
+            if ($prevgrantpos >= $effectiveduration) {
+                $rawtoken = bin2hex(random_bytes(16));
+                $expiresat = $now + self::TOKEN_TTL_SECONDS;
+
+                $update = new stdClass();
+                $update->id = $session->id;
+                $update->prevgrant = $session->activegrant;
+                $update->prevgrantposition = $prevgrantpos;
+                $update->activegrant = hash('sha256', $rawtoken);
+                $update->grantexpires = $expiresat;
+                $update->timemodified = $now;
+                $DB->update_record('videotrack_sessions', $update);
+
+                return [
+                    'success' => true,
+                    'playbacktoken' => $rawtoken,
+                    'grantposition' => $prevgrantpos,
+                    'segmentlength' => $segmentlength,
+                    'nextafter' => 1,
+                    'expiresat' => $expiresat,
+                ];
+            }
+
+            // Enforce real wall-clock playback pacing on the prior segment before unlocking the next segment.
+            $stepelapsed = max(0, $now - (int)$session->lasttokenat);
+            $minstep = self::min_elapsed_for_span(max(1, (int)$session->lastgrantspan));
+            if ($stepelapsed < $minstep) {
+                return self::failure_response();
+            }
+
+            $totalelapsed = max(0, $now - (int)$session->clockanchortime);
+            $maxunlocked = ((float)$totalelapsed * save_progress::MAX_PLAYBACK_RATE) + 1.8;
+            if (($prevgrantpos - (int)$session->clockanchorpos) > $maxunlocked) {
+                return self::failure_response();
+            }
+
+            $nextpos = min($effectiveduration, $prevgrantpos + $segmentlength);
+            $span = max(1, $nextpos - $prevgrantpos);
             $rawtoken = bin2hex(random_bytes(16));
+            $expiresat = $now + self::TOKEN_TTL_SECONDS;
 
-            $session->clockanchorpos = $basepos;
-            $session->clockanchortime = $now;
-            $session->prevgrant = null;
-            $session->prevgrantposition = $basepos;
-            $session->activegrant = hash('sha256', $rawtoken);
-            $session->grantposition = $nextpos;
-            $session->grantexpires = $now + self::TOKEN_TTL_SECONDS;
-            $session->lasttokenat = $now;
-            $session->lastgrantspan = $span;
-            $session->timemodified = $now;
-            $DB->update_record('videotrack_sessions', $session);
+            $update = new stdClass();
+            $update->id = $session->id;
+            $update->prevgrant = $session->activegrant;
+            $update->prevgrantposition = $prevgrantpos;
+            $update->verifiedposition = max((int)$session->verifiedposition, $prevgrantpos);
+            $update->activegrant = hash('sha256', $rawtoken);
+            $update->grantposition = $nextpos;
+            $update->grantexpires = $expiresat;
+            $update->lasttokenat = $now;
+            $update->lastgrantspan = $span;
+            $update->timemodified = $now;
+            $DB->update_record('videotrack_sessions', $update);
 
             return [
                 'success' => true,
@@ -182,75 +268,11 @@ class issue_playback_token extends external_api {
                 'grantposition' => $nextpos,
                 'segmentlength' => $segmentlength,
                 'nextafter' => self::min_elapsed_for_span($span),
-                'expiresat' => (int)$session->grantexpires,
+                'expiresat' => $expiresat,
             ];
+        } finally {
+            $lock->release();
         }
-
-        if (
-            preg_match('/^[a-f0-9]{32}$/', $prevtoken) !== 1
-            || !hash_equals((string)$session->activegrant, hash('sha256', $prevtoken))
-        ) {
-            return self::failure_response();
-        }
-
-        $prevgrantpos = (int)$session->grantposition;
-
-        // If the final segment is already unlocked, allow refreshing the short-lived token TTL before final flush.
-        if ($prevgrantpos >= $effectiveduration) {
-            $rawtoken = bin2hex(random_bytes(16));
-            $session->prevgrant = $session->activegrant;
-            $session->prevgrantposition = $prevgrantpos;
-            $session->activegrant = hash('sha256', $rawtoken);
-            $session->grantexpires = $now + self::TOKEN_TTL_SECONDS;
-            $session->timemodified = $now;
-            $DB->update_record('videotrack_sessions', $session);
-
-            return [
-                'success' => true,
-                'playbacktoken' => $rawtoken,
-                'grantposition' => $prevgrantpos,
-                'segmentlength' => $segmentlength,
-                'nextafter' => 1,
-                'expiresat' => (int)$session->grantexpires,
-            ];
-        }
-
-        // Enforce real wall-clock playback pacing on the prior segment before unlocking the next segment.
-        $stepelapsed = max(0, $now - (int)$session->lasttokenat);
-        $minstep = self::min_elapsed_for_span(max(1, (int)$session->lastgrantspan));
-        if ($stepelapsed < $minstep) {
-            return self::failure_response();
-        }
-
-        $totalelapsed = max(0, $now - (int)$session->clockanchortime);
-        $maxunlocked = ((float)$totalelapsed * save_progress::MAX_PLAYBACK_RATE) + 1.8;
-        if (($prevgrantpos - (int)$session->clockanchorpos) > $maxunlocked) {
-            return self::failure_response();
-        }
-
-        $nextpos = min($effectiveduration, $prevgrantpos + $segmentlength);
-        $span = max(1, $nextpos - $prevgrantpos);
-        $rawtoken = bin2hex(random_bytes(16));
-
-        $session->prevgrant = $session->activegrant;
-        $session->prevgrantposition = $prevgrantpos;
-        $session->verifiedposition = max((int)$session->verifiedposition, $prevgrantpos);
-        $session->activegrant = hash('sha256', $rawtoken);
-        $session->grantposition = $nextpos;
-        $session->grantexpires = $now + self::TOKEN_TTL_SECONDS;
-        $session->lasttokenat = $now;
-        $session->lastgrantspan = $span;
-        $session->timemodified = $now;
-        $DB->update_record('videotrack_sessions', $session);
-
-        return [
-            'success' => true,
-            'playbacktoken' => $rawtoken,
-            'grantposition' => $nextpos,
-            'segmentlength' => $segmentlength,
-            'nextafter' => self::min_elapsed_for_span($span),
-            'expiresat' => (int)$session->grantexpires,
-        ];
     }
 
     /**

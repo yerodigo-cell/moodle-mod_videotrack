@@ -30,6 +30,7 @@ use core_external\external_function_parameters;
 use core_external\external_single_structure;
 use core_external\external_value;
 use invalid_parameter_exception;
+use mod_videotrack\local\progress_lock;
 use stdClass;
 
 defined('MOODLE_INTERNAL') || die();
@@ -115,26 +116,41 @@ class save_reaction extends external_api {
         self::validate_context($context);
         require_capability('mod/videotrack:view', $context);
 
-        $usercount = $DB->count_records('videotrack_reactions', [
-            'videotrackid' => $videotrack->id,
-            'userid' => $USER->id,
-        ]);
-        if ($usercount >= self::MAX_USER_REACTIONS_PER_VIDEO) {
+        $videotrackid = (int)$videotrack->id;
+        $userid = (int)$USER->id;
+        $lock = progress_lock::acquire_key('reaction_' . $videotrackid . '_' . $userid, progress_lock::VIEW_TIMEOUT);
+        if (!$lock) {
             return [
                 'success' => false,
                 'reactionid' => 0,
             ];
         }
 
-        // Save the reaction.
-        $record = new stdClass();
-        $record->videotrackid = $videotrack->id;
-        $record->userid = $USER->id;
-        $record->reaction = $reaction;
-        $record->timeoffset = $timeoffset;
-        $record->timecreated = time();
+        try {
+            progress_lock::mark_primary('videotrack_reactions');
+            $usercount = $DB->count_records('videotrack_reactions', [
+                'videotrackid' => $videotrackid,
+                'userid' => $userid,
+            ]);
+            if ($usercount >= self::MAX_USER_REACTIONS_PER_VIDEO) {
+                return [
+                    'success' => false,
+                    'reactionid' => 0,
+                ];
+            }
 
-        $record->id = $DB->insert_record('videotrack_reactions', $record);
+            // Save the reaction.
+            $record = new stdClass();
+            $record->videotrackid = $videotrackid;
+            $record->userid = $userid;
+            $record->reaction = $reaction;
+            $record->timeoffset = $timeoffset;
+            $record->timecreated = time();
+
+            $record->id = $DB->insert_record('videotrack_reactions', $record);
+        } finally {
+            $lock->release();
+        }
 
         return [
             'success' => true,

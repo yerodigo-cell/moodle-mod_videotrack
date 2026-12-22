@@ -2,7 +2,25 @@
 
 All notable changes to this project are documented in this file.
 
-## [1.7.5] - 2026-12-20
+## [1.7.5] - 2026-12-21
+
+### Concurrency & Progress Integrity Fixes
+* **Serialised Concurrent Learner Progress, Token, View & Reaction Writes (`PR #13` / `2026122100`):**
+  * Added `\mod_videotrack\local\progress_lock` (`classes/local/progress_lock.php`) backed by Moodle's Lock API (`\core\lock\lock_config`, lock type `mod_videotrack_progress`) and primary-database reads (`mark_tables_for_primary()`) so overlapping requests of the same learner (across multiple devices/sessions or within one browser on sites with `$CFG->enable_read_only_sessions = true`) cannot clobber completions, playback token chains, or reaction quotas.
+  * Updated `classes/external/save_progress.php` (`mod_videotrack_save_progress`) to read, validate, and write under the per-`(activity, learner)` lock, update only the decided columns on `{videotrack_progress}` (never resetting `iscompleted = 1` back to `0`), update `{videotrack_sessions}.verifiedposition` atomically without overwriting active segment grants, evaluate Moodle core completion after releasing the lock (with primary-DB reads in `custom_completion::get_state()`), and return the authoritative stored `percent`, `time`, and `completed` fields.
+  * Updated `videotrack_handle_view_progress()` (`lib.php`) to create the initial baseline row under the same lock and refresh untouched `0%` rows with a conditional `UPDATE ... WHERE highestpercent = 0 AND highesttime = 0 AND iscompleted = 0` so opening the activity while an advancing save commits never resets progress to `0`.
+  * Hardened `issue_playback_token.php`, `videotrack_create_playback_session()`, `videotrack_record_local_video_stream()`, `videotrack_record_external_media_consent()`, and `save_reaction.php` with lock serialisation and atomic/partial updates so concurrent token chaining, HTTP byte-range streaming, consent saves, and reaction quota checks (`MAX_USER_REACTIONS_PER_VIDEO`) remain race-free.
+  * Updated `mod_videotrack/tracker` (`amd/src/tracker.js` / `amd/build/tracker.min.js`) to reveal the completion checkmark (`#vt-success-msg`) only when the server confirms `completed: true` and synchronise `lastSavedPercent` / course-page notifications with the stored percentage returned by the server.
+  * **Backing PHPUnit tests (`tests/progress_race_test.php`, Fiber-interleaved concurrency suite, credits to `@uaiblaine` for the initial PR #13 report and Fiber test design):**
+    * `test_the_same_saves_one_after_the_other_keep_the_completion`
+    * `test_a_save_that_read_before_a_completion_does_not_undo_it`
+    * `test_a_completion_is_recorded_when_another_save_overlaps`
+    * `test_a_view_during_the_first_save_keeps_the_progress`
+    * `test_a_first_view_during_the_first_save_creates_one_row`
+    * `test_a_save_without_the_lock_writes_nothing`
+    * `test_the_answer_reports_the_stored_progress`
+    * `test_concurrent_token_chain_and_progress_save_preserve_active_grant`
+    * `test_concurrent_reaction_saves_enforce_per_user_quota`
 
 ### HeyGen SSR Compatibility & Automatic Duration Detection
 * **Support for New HeyGen SSR Video Links (`resource2.heygen.ai/video/transcode/...`) & Automatic Duration Detection:**

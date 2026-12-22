@@ -31,6 +31,7 @@ use core_external\external_function_parameters;
 use core_external\external_single_structure;
 use core_external\external_value;
 use invalid_parameter_exception;
+use mod_videotrack\local\progress_lock;
 use stdClass;
 
 defined('MOODLE_INTERNAL') || die();
@@ -126,132 +127,173 @@ class save_progress extends external_api {
 
         require_once($CFG->dirroot . '/mod/videotrack/lib.php');
 
-        $now = time();
-        $progress = $DB->get_record('videotrack_progress', [
-            'videotrackid' => $videotrack->id,
-            'userid' => $USER->id,
-        ]);
-
         // 2. Server-side playback token and plausibility verification (GHSA-737q-wff7-99cp / VTRK-SEC-001).
         $targetpercent = (int)$videotrack->targetpercent;
         $duration = videotrack_resolve_authoritative_duration($videotrack, $context->id);
-        $prevpercent = $progress ? (int)$progress->highestpercent : 0;
-        $prevtime = ($progress && isset($progress->highesttime)) ? (int)$progress->highesttime : 0;
-        $isadvancing = ($percent > $prevpercent) || ($currenttime > $prevtime);
-        $session = null;
+        $videotrackid = (int)$videotrack->id;
+        $userid = (int)$USER->id;
 
-        if ($targetpercent > 0 && $isadvancing) {
-            if (!$progress) {
-                self::insert_zero_baseline((int)$videotrack->id, (int)$USER->id, $now);
-                return ['success' => false];
-            }
+        // 3. Serialise reads, plausibility decisions, and writes per (activity, learner) under a core lock.
+        $lock = progress_lock::acquire($videotrackid, $userid, progress_lock::SAVE_TIMEOUT);
+        if (!$lock) {
+            return self::stored_answer(false, progress_lock::read($videotrackid, $userid) ?: null);
+        }
 
-            if ($duration <= 0) {
-                return ['success' => false];
-            }
+        try {
+            $now = time();
+            $progress = progress_lock::read($videotrackid, $userid);
+            $prevpercent = $progress ? (int)$progress->highestpercent : 0;
+            $prevtime = ($progress && isset($progress->highesttime)) ? (int)$progress->highesttime : 0;
+            $isadvancing = ($percent > $prevpercent) || ($currenttime > $prevtime);
+            $session = null;
 
-            $grant = self::resolve_verified_session_grant($videotrack, $context, (int)$USER->id, $playbacktoken, $now);
-            if ($grant === null) {
-                return ['success' => false];
-            }
-
-            [$session, $grantedpos] = $grant;
-
-            if ($grantedpos >= $duration && $currenttime > $duration) {
-                $currenttime = $duration;
-            }
-            if ($currenttime > $grantedpos) {
-                return ['success' => false];
-            }
-
-            $sessiondelta = $currenttime - (int)$session->clockanchorpos;
-            if ($sessiondelta > 0) {
-                $sessionelapsed = max(0, $now - (int)$session->clockanchortime);
-                if ($sessionelapsed < 1) {
-                    return ['success' => false];
+            if ($targetpercent > 0 && $isadvancing) {
+                if (!$progress) {
+                    $progress = self::insert_zero_baseline($videotrackid, $userid, $now);
+                    return self::stored_answer(false, $progress);
                 }
-                $maxsessionadvance = ($sessionelapsed * self::MAX_PLAYBACK_RATE) + self::CLOCK_GRACE_SECONDS;
-                if ($sessiondelta > $maxsessionadvance) {
-                    return ['success' => false];
+
+                if ($duration <= 0) {
+                    return self::stored_answer(false, $progress);
+                }
+
+                progress_lock::mark_primary('videotrack_sessions');
+                $grant = self::resolve_verified_session_grant($videotrack, $context, $userid, $playbacktoken, $now);
+                if ($grant === null) {
+                    return self::stored_answer(false, $progress);
+                }
+
+                [$session, $grantedpos] = $grant;
+
+                if ($grantedpos >= $duration && $currenttime > $duration) {
+                    $currenttime = $duration;
+                }
+                if ($currenttime > $grantedpos) {
+                    return self::stored_answer(false, $progress);
+                }
+
+                $sessiondelta = $currenttime - (int)$session->clockanchorpos;
+                if ($sessiondelta > 0) {
+                    $sessionelapsed = max(0, $now - (int)$session->clockanchortime);
+                    if ($sessionelapsed < 1) {
+                        return self::stored_answer(false, $progress);
+                    }
+                    $maxsessionadvance = ($sessionelapsed * self::MAX_PLAYBACK_RATE) + self::CLOCK_GRACE_SECONDS;
+                    if ($sessiondelta > $maxsessionadvance) {
+                        return self::stored_answer(false, $progress);
+                    }
                 }
             }
-        }
 
-        if (!self::is_progress_plausible($progress ?: null, $percent, $currenttime, $targetpercent, $duration, $now)) {
-            if (!$progress) {
-                self::insert_zero_baseline((int)$videotrack->id, (int)$USER->id, $now);
+            if (!self::is_progress_plausible($progress ?: null, $percent, $currenttime, $targetpercent, $duration, $now)) {
+                if (!$progress) {
+                    $progress = self::insert_zero_baseline($videotrackid, $userid, $now);
+                }
+                return self::stored_answer(false, $progress);
             }
-            return ['success' => false];
-        }
 
-        if ($targetpercent > 0) {
-            $validatedtime = self::compute_validated_playback_time(
-                $progress ?: null,
-                $currenttime,
-                $now,
-                $percent,
-                $duration
-            );
-            if ($session !== null) {
-                $maxbysession = (int)$session->clockanchorpos
-                    + (int)ceil(max(0, $now - (int)$session->clockanchortime) * self::MAX_PLAYBACK_RATE)
-                    + 1;
-                $validatedtime = min($validatedtime, $maxbysession);
+            if ($targetpercent > 0) {
+                $validatedtime = self::compute_validated_playback_time(
+                    $progress ?: null,
+                    $currenttime,
+                    $now,
+                    $percent,
+                    $duration
+                );
+                if ($session !== null) {
+                    $maxbysession = (int)$session->clockanchorpos
+                        + (int)ceil(max(0, $now - (int)$session->clockanchortime) * self::MAX_PLAYBACK_RATE)
+                        + 1;
+                    $validatedtime = min($validatedtime, $maxbysession);
+                }
+                $verifiedpercent = self::compute_percent_from_time($validatedtime, $duration);
+                $effectivepercent = max($prevpercent, $verifiedpercent);
+                $newtime = max($prevtime, $validatedtime);
+            } else {
+                $effectivepercent = max($prevpercent, $percent);
+                $newtime = max($prevtime, $currenttime);
             }
-            $verifiedpercent = self::compute_percent_from_time($validatedtime, $duration);
-            $effectivepercent = max($prevpercent, $verifiedpercent);
-            $newtime = max($prevtime, $validatedtime);
-        } else {
-            $effectivepercent = max($prevpercent, $percent);
-            $newtime = max($prevtime, $currenttime);
-        }
 
-        $completed = ($targetpercent <= 0 || ($duration > 0 && $effectivepercent >= $targetpercent)) ? 1 : 0;
+            $completed = ($targetpercent <= 0 || ($duration > 0 && $effectivepercent >= $targetpercent)) ? 1 : 0;
 
-        if ($progress) {
-            $haschanges = ($effectivepercent > $prevpercent)
-                || ($newtime > $prevtime)
-                || ($completed && empty($progress->iscompleted));
+            if ($progress) {
+                $haschanges = ($effectivepercent > $prevpercent)
+                    || ($newtime > $prevtime)
+                    || ($completed && empty($progress->iscompleted));
 
-            if ($haschanges) {
+                if ($haschanges) {
+                    // Write only the columns decided here so a completed row is never reset to zero.
+                    $update = new stdClass();
+                    $update->id = $progress->id;
+                    $update->highestpercent = $effectivepercent;
+                    $update->highesttime = $newtime;
+                    if ($completed) {
+                        $update->iscompleted = 1;
+                    }
+                    $update->timemodified = $now;
+                    $DB->update_record('videotrack_progress', $update);
+                    foreach ((array)$update as $field => $value) {
+                        $progress->$field = $value;
+                    }
+                }
+            } else {
+                $progress = new stdClass();
+                $progress->videotrackid = $videotrackid;
+                $progress->userid = $userid;
                 $progress->highestpercent = $effectivepercent;
                 $progress->highesttime = $newtime;
-                if ($completed) {
-                    $progress->iscompleted = 1;
-                }
+                $progress->iscompleted = $completed;
+                $progress->timecreated = $now;
                 $progress->timemodified = $now;
-                $DB->update_record('videotrack_progress', $progress);
+                $progress->id = $DB->insert_record('videotrack_progress', $progress);
             }
-        } else {
-            $progress = new stdClass();
-            $progress->videotrackid = $videotrack->id;
-            $progress->userid = $USER->id;
-            $progress->highestpercent = $effectivepercent;
-            $progress->highesttime = $newtime;
-            $progress->iscompleted = $completed;
-            $progress->timecreated = $now;
-            $progress->timemodified = $now;
-            $DB->insert_record('videotrack_progress', $progress);
+
+            if ($session !== null && $newtime > (int)$session->verifiedposition) {
+                $DB->execute(
+                    'UPDATE {videotrack_sessions}
+                        SET verifiedposition = :verifiedposition,
+                            timemodified = :timemodified
+                      WHERE id = :id AND verifiedposition < :minpos',
+                    [
+                        'verifiedposition' => $newtime,
+                        'timemodified' => $now,
+                        'id' => $session->id,
+                        'minpos' => $newtime,
+                    ]
+                );
+            }
+        } finally {
+            $lock->release();
         }
 
-        if ($session !== null && $newtime > (int)$session->verifiedposition) {
-            $session->verifiedposition = $newtime;
-            $session->timemodified = $now;
-            $DB->update_record('videotrack_sessions', $session);
-        }
-
-        // Update Moodle completion when target is reached.
+        // Update Moodle completion after releasing the lock so core re-reads the committed row.
         if (!empty($progress->iscompleted)) {
             $course = get_course($cm->course);
             require_once($CFG->libdir . '/completionlib.php');
             $completion = new completion_info($course);
             if ($completion->is_enabled($cm)) {
                 $completion->set_module_viewed($cm);
-                $completion->update_state($cm, COMPLETION_COMPLETE, $USER->id);
+                $completion->update_state($cm, COMPLETION_COMPLETE, $userid);
             }
         }
 
-        return ['success' => true];
+        return self::stored_answer(true, $progress);
+    }
+
+    /**
+     * Builds the save response reporting whether this request was stored and what the learner's row now holds.
+     *
+     * @param bool $success Whether the reported progress was stored.
+     * @param stdClass|null $progress Current videotrack_progress record, or null when none exists.
+     * @return array
+     */
+    private static function stored_answer(bool $success, ?stdClass $progress): array {
+        return [
+            'success' => $success,
+            'percent' => $progress ? (int)$progress->highestpercent : 0,
+            'time' => $progress ? (int)$progress->highesttime : 0,
+            'completed' => $progress ? !empty($progress->iscompleted) : false,
+        ];
     }
 
     /**
@@ -337,9 +379,9 @@ class save_progress extends external_api {
      * @param int $videotrackid Videotrack instance ID.
      * @param int $userid User ID.
      * @param int $now Current Unix timestamp.
-     * @return void
+     * @return stdClass Inserted baseline row.
      */
-    private static function insert_zero_baseline(int $videotrackid, int $userid, int $now): void {
+    private static function insert_zero_baseline(int $videotrackid, int $userid, int $now): stdClass {
         global $DB;
 
         $baseline = new stdClass();
@@ -350,7 +392,8 @@ class save_progress extends external_api {
         $baseline->iscompleted = 0;
         $baseline->timecreated = $now;
         $baseline->timemodified = $now;
-        $DB->insert_record('videotrack_progress', $baseline);
+        $baseline->id = $DB->insert_record('videotrack_progress', $baseline);
+        return $baseline;
     }
 
     /**
@@ -526,6 +569,9 @@ class save_progress extends external_api {
     public static function execute_returns() {
         return new external_single_structure([
             'success' => new external_value(PARAM_BOOL, 'True if successful.'),
+            'percent' => new external_value(PARAM_INT, 'The highest percentage stored for the user.'),
+            'time' => new external_value(PARAM_INT, 'The highest playback time in seconds stored for the user.'),
+            'completed' => new external_value(PARAM_BOOL, 'Whether the stored progress meets the activity target.'),
         ]);
     }
 }

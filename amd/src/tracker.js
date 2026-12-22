@@ -489,23 +489,39 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     }
                 }])[0].done(function(res) {
                     isSaving = false;
+                    if (res && res.completed && !isFreeNavigation) {
+                        completed = true;
+                        $('#vt-success-msg.d-none').removeClass('d-none').hide().fadeIn('slow');
+                    }
                     if (res && res.success) {
-                        if (reqPercent > lastSavedPercent) {
-                            lastSavedPercent = reqPercent;
+                        var storedPct = (typeof res.percent === 'number') ? res.percent : reqPercent;
+                        var storedSec = (typeof res.time === 'number') ? res.time : reqTime;
+                        if (storedPct > lastSavedPercent) {
+                            lastSavedPercent = storedPct;
                         }
-                        if (reqTime > lastSavedTime) {
-                            lastSavedTime = reqTime;
+                        if (storedSec > lastSavedTime) {
+                            lastSavedTime = storedSec;
                         }
                         window.videotrackLastSavedPercent = lastSavedPercent;
-                        notifyParentProgress(lastSavedPercent);
-                    } else if (forceSave && !isRetry && (reqPercent > lastSavedPercent || reqTime > lastSavedTime)) {
-                        // Retry once after 1.05s if paused/flushed in the same Unix second as a prior auto-save.
-                        setTimeout(function() {
-                            saveProgress(reqPercent, true, true).always(function() {
-                                dfd.resolve(lastSavedPercent);
-                            });
-                        }, 1050);
-                        return;
+                        notifyParentProgress(storedPct);
+                    } else {
+                        if (res && typeof res.percent === 'number' && res.percent > lastSavedPercent) {
+                            lastSavedPercent = res.percent;
+                            window.videotrackLastSavedPercent = lastSavedPercent;
+                            notifyParentProgress(lastSavedPercent);
+                        }
+                        if (res && typeof res.time === 'number' && res.time > lastSavedTime) {
+                            lastSavedTime = res.time;
+                        }
+                        if (forceSave && !isRetry && (reqPercent > lastSavedPercent || reqTime > lastSavedTime)) {
+                            // Retry once after 1.05s if paused/flushed in the same Unix second as a prior auto-save.
+                            setTimeout(function() {
+                                saveProgress(reqPercent, true, true).always(function() {
+                                    dfd.resolve(lastSavedPercent);
+                                });
+                            }, 1050);
+                            return;
+                        }
                     }
                     finishQueuedSaves(dfd);
                 }).fail(function(ex) {
@@ -608,7 +624,6 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     if (!isFreeNavigation && floorPercent >= targetPercent && !completed) {
                         completed = true;
                         justCompleted = true;
-                        $('#vt-success-msg').removeClass('d-none').hide().fadeIn('slow');
                     }
 
                     if (justCompleted || floorPercent >= 100 || (floorPercent - lastSavedPercent >= 5)) {

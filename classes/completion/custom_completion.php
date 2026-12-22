@@ -43,8 +43,6 @@ class custom_completion extends activity_custom_completion {
      * @return int The completion state.
      */
     public function get_state(string $rule): int {
-        global $DB;
-
         $this->validate_rule($rule);
 
         $targetpercent = (int)($this->cm->customdata['customcompletionrules']['targetpercent'] ?? 0);
@@ -52,10 +50,7 @@ class custom_completion extends activity_custom_completion {
             return COMPLETION_COMPLETE;
         }
 
-        $progress = $DB->get_record('videotrack_progress', [
-            'videotrackid' => $this->cm->instance,
-            'userid' => $this->userid,
-        ]);
+        $progress = \mod_videotrack\local\progress_lock::read((int)$this->cm->instance, (int)$this->userid);
 
         if ($progress && ((int)$progress->iscompleted === 1 || (int)$progress->highestpercent >= $targetpercent)) {
             return COMPLETION_COMPLETE;
