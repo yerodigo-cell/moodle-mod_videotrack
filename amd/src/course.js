@@ -489,8 +489,12 @@ define(['core/str'], function(str) {
                 if (cid > 0 && isFinite(h) && h > 200) {
                     var inl = document.getElementById('vt-inline-iframe-' + cid);
                     var pop = document.getElementById('vt-popup-iframe-' + cid);
-                    var targetFrame = (inl && e.source === inl.contentWindow) ? inl
-                        : ((pop && e.source === pop.contentWindow) ? pop : null);
+                    var targetFrame = null;
+                    if (inl && e.source === inl.contentWindow) {
+                        targetFrame = inl;
+                    } else if (pop && e.source === pop.contentWindow) {
+                        targetFrame = pop;
+                    }
                     if (targetFrame) {
                         targetFrame.style.height = Math.min(2500, Math.ceil(h)) + 'px';
                     }

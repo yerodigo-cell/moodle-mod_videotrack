@@ -509,6 +509,27 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                 dfd.resolve(lastSavedPercent);
             };
 
+            var applySavedProgressState = function(storedPct, storedSec, alwaysNotify) {
+                var notified = false;
+                if (typeof storedPct === 'number' && storedPct > lastSavedPercent) {
+                    lastSavedPercent = storedPct;
+                    window.videotrackLastSavedPercent = lastSavedPercent;
+                    notifyParentProgress(lastSavedPercent);
+                    notified = true;
+                }
+                if (typeof storedPct === 'number' && storedPct > highestPercent) {
+                    highestPercent = storedPct;
+                    syncDisplayedHighest(Math.floor(highestPercent));
+                }
+                if (typeof storedSec === 'number' && storedSec > lastSavedTime) {
+                    lastSavedTime = storedSec;
+                }
+                if (alwaysNotify && !notified && typeof storedPct === 'number') {
+                    window.videotrackLastSavedPercent = lastSavedPercent;
+                    notifyParentProgress(storedPct);
+                }
+            };
+
             var dispatchSaveRequest = function(reqPercent, reqTime, forceSave, isRetry, dfd) {
                 ajax.call([{
                     methodname: 'mod_videotrack_save_progress',
@@ -528,30 +549,10 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
                     if (res && res.success) {
                         var storedPct = (typeof res.percent === 'number') ? res.percent : reqPercent;
                         var storedSec = (typeof res.time === 'number') ? res.time : reqTime;
-                        if (storedPct > lastSavedPercent) {
-                            lastSavedPercent = storedPct;
-                        }
-                        if (storedPct > highestPercent) {
-                            highestPercent = storedPct;
-                            syncDisplayedHighest(Math.floor(highestPercent));
-                        }
-                        if (storedSec > lastSavedTime) {
-                            lastSavedTime = storedSec;
-                        }
-                        window.videotrackLastSavedPercent = lastSavedPercent;
-                        notifyParentProgress(storedPct);
+                        applySavedProgressState(storedPct, storedSec, true);
                     } else {
-                        if (res && typeof res.percent === 'number' && res.percent > lastSavedPercent) {
-                            lastSavedPercent = res.percent;
-                            if (res.percent > highestPercent) {
-                                highestPercent = res.percent;
-                                syncDisplayedHighest(Math.floor(highestPercent));
-                            }
-                            window.videotrackLastSavedPercent = lastSavedPercent;
-                            notifyParentProgress(lastSavedPercent);
-                        }
-                        if (res && typeof res.time === 'number' && res.time > lastSavedTime) {
-                            lastSavedTime = res.time;
+                        if (res) {
+                            applySavedProgressState(res.percent, res.time, false);
                         }
                         if (forceSave && !isRetry && (reqPercent > lastSavedPercent || reqTime > lastSavedTime)) {
                             // Retry once after 1.05s if paused/flushed in the same Unix second as a prior auto-save.
