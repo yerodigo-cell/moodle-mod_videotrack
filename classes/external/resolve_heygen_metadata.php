@@ -89,7 +89,7 @@ class resolve_heygen_metadata extends external_api {
         require_once($CFG->dirroot . '/mod/videotrack/lib.php');
 
         $cleanurl = videotrack_sanitize_video_url((string)$params['url']);
-        if ($cleanurl === '' || !videotrack_is_allowed_heygen_url($cleanurl)) {
+        if ($cleanurl === '') {
             return [
                 'resolved' => false,
                 'duration' => 0,
@@ -97,17 +97,34 @@ class resolve_heygen_metadata extends external_api {
             ];
         }
 
-        $meta = videotrack_extract_heygen_metadata($cleanurl);
-        $rawmp4 = (string)($meta['mp4url'] ?? '');
-        $mp4url = ($rawmp4 !== '' && $rawmp4 !== $cleanurl && videotrack_is_heygen_cdn_url($rawmp4))
-            ? $rawmp4
-            : '';
-        $duration = max(0, (int)($meta['duration'] ?? 0));
+        if (videotrack_is_allowed_heygen_url($cleanurl)) {
+            $meta = videotrack_extract_heygen_metadata($cleanurl);
+            $rawmp4 = (string)($meta['mp4url'] ?? '');
+            $mp4url = ($rawmp4 !== '' && $rawmp4 !== $cleanurl && videotrack_is_heygen_cdn_url($rawmp4))
+                ? $rawmp4
+                : '';
+            $duration = max(0, (int)($meta['duration'] ?? 0));
+
+            return [
+                'resolved' => ($mp4url !== '' || $duration > 0),
+                'duration' => $duration,
+                'mp4url' => $mp4url,
+            ];
+        }
+
+        if (videotrack_extract_youtube_id($cleanurl) !== '') {
+            $ytduration = max(0, videotrack_extract_youtube_duration($cleanurl));
+            return [
+                'resolved' => ($ytduration > 0),
+                'duration' => $ytduration,
+                'mp4url' => '',
+            ];
+        }
 
         return [
-            'resolved' => ($mp4url !== '' || $duration > 0),
-            'duration' => $duration,
-            'mp4url' => $mp4url,
+            'resolved' => false,
+            'duration' => 0,
+            'mp4url' => '',
         ];
     }
 

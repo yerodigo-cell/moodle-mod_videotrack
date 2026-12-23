@@ -768,6 +768,182 @@ function videotrack_extract_youtube_id(string $url): string {
 }
 
 /**
+ * Parses the video duration in whole seconds from a YouTube watch or Shorts HTML payload.
+ *
+ * Prioritizes the exact videoDetails.lengthSeconds matching $ytid (so recommended Shorts in the feed are ignored),
+ * falling back to streamingData.approxDurationMs, Schema.org VideoObject JSON-LD, or <meta itemprop="duration">.
+ *
+ * @param string $content Raw HTML payload from www.youtube.com.
+ * @param string $ytid Validated 11-character YouTube video ID.
+ * @return int Positive duration in whole seconds (1..86400), or 0 if unavailable or live stream.
+ */
+function videotrack_parse_youtube_duration_from_html(string $content, string $ytid = ''): int {
+    if ($content === '') {
+        return 0;
+    }
+
+    $normalized = str_replace(['\\"', '\\/'], ['"', '/'], $content);
+
+    // 1. Exact videoDetails block matching the target 11-character YouTube video ID.
+    if (
+        $ytid !== ''
+        && preg_match('/^[A-Za-z0-9_-]{11}$/', $ytid) === 1
+        && preg_match_all('/"videoDetails"\s*:\s*\{/', $normalized, $vdmatches, PREG_OFFSET_CAPTURE)
+    ) {
+        $quotedid = preg_quote($ytid, '/');
+        foreach ($vdmatches[0] as $vdmatch) {
+            $start = (int)$vdmatch[1];
+            $chunk = substr($normalized, $start, 2400);
+            $nextvd = strpos($chunk, '"videoDetails"', 14);
+            if ($nextvd !== false) {
+                $chunk = substr($chunk, 0, $nextvd);
+            }
+            if (
+                preg_match('/"videoId"\s*:\s*"' . $quotedid . '"/', $chunk) === 1
+                && preg_match('/"lengthSeconds"\s*:\s*"([0-9]+)"/', $chunk, $lenmatch) === 1
+            ) {
+                $seconds = (int)$lenmatch[1];
+                if ($seconds === 0) {
+                    // Explicit 0 indicates an active/upcoming live stream with no fixed total duration.
+                    return 0;
+                }
+                if ($seconds > 0 && $seconds <= 86400) {
+                    return $seconds;
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: streamingData.approxDurationMs (milliseconds).
+    if (preg_match('/"approxDurationMs"\s*:\s*"([0-9]+)"/', $normalized, $msmatch) === 1) {
+        $ms = (float)$msmatch[1];
+        if (is_finite($ms) && $ms >= 500.0 && $ms <= 86400000.0) {
+            return max(1, (int)floor($ms / 1000.0));
+        }
+    }
+
+    // 3. Fallback: <meta itemprop="duration" content="PT..."> or JSON-LD ISO-8601 duration.
+    if (
+        preg_match(
+            '/<meta\b[^>]*\bitemprop=[\x22\x27]duration[\x22\x27][^>]*\bcontent=[\x22\x27](P(?:\d+D)?T[0-9HMS.]+)[\x22\x27]/i',
+            $content,
+            $metaiso
+        ) === 1
+        || preg_match(
+            '/<meta\b[^>]*\bcontent=[\x22\x27](P(?:\d+D)?T[0-9HMS.]+)[\x22\x27][^>]*\bitemprop=[\x22\x27]duration[\x22\x27]/i',
+            $content,
+            $metaiso
+        ) === 1
+    ) {
+        $parsed = videotrack_parse_iso8601_duration($metaiso[1]);
+        if ($parsed > 0) {
+            return $parsed;
+        }
+    }
+
+    return videotrack_parse_heygen_duration_from_html($content);
+}
+
+/**
+ * Fetches canonical YouTube watch/Shorts metadata for a validated 11-character YouTube ID and extracts its duration.
+ *
+ * Strictly requests hardcoded https://www.youtube.com/shorts/{id} and https://www.youtube.com/watch?v={id} endpoints
+ * with CURLOPT_FOLLOWLOCATION disabled, TLS peer verification, public-IP DNS pinning, and EU consent cookies so
+ * user input can never trigger SSRF or open redirects.
+ *
+ * @param string $url Candidate YouTube watch, Shorts, embed, or youtu.be URL.
+ * @param curl|null $curlclient Optional curl client override for offline unit testing.
+ * @return int Detected duration in whole seconds (> 0), or 0 if unavailable.
+ */
+function videotrack_extract_youtube_duration(string $url, ?curl $curlclient = null): int {
+    global $CFG;
+    static $requestcache = [];
+
+    $ytid = videotrack_extract_youtube_id($url);
+    if ($ytid === '') {
+        return 0;
+    }
+
+    if ($curlclient === null && array_key_exists($ytid, $requestcache)) {
+        return $requestcache[$ytid];
+    }
+
+    // Prevent live outbound network calls during automated PHPUnit runs unless a mock curl client is injected.
+    if ($curlclient === null && defined('PHPUNIT_TEST') && PHPUNIT_TEST) {
+        return 0;
+    }
+
+    require_once($CFG->libdir . '/filelib.php');
+
+    $path = strtolower((string)parse_url(trim($url), PHP_URL_PATH));
+    $isshortspath = (strpos($path, '/shorts/') !== false);
+    $shortsurl = 'https://www.youtube.com/shorts/' . $ytid;
+    $watchurl = 'https://www.youtube.com/watch?v=' . $ytid;
+    $candidates = $isshortspath ? [$shortsurl, $watchurl] : [$watchurl, $shortsurl];
+
+    $pinnedresolve = null;
+    if ($curlclient === null) {
+        $endpoint = videotrack_resolve_public_preview_endpoint('https://www.youtube.com/');
+        if ($endpoint === null) {
+            $requestcache[$ytid] = 0;
+            return 0;
+        }
+        if (empty($CFG->proxyhost) && filter_var($endpoint['host'], FILTER_VALIDATE_IP) === false) {
+            $pinnedip = (strpos($endpoint['ip'], ':') !== false) ? ('[' . $endpoint['ip'] . ']') : $endpoint['ip'];
+            $pinnedresolve = [$endpoint['host'] . ':' . $endpoint['port'] . ':' . $pinnedip];
+        }
+    }
+
+    $maxbytes = 2621440;
+    $duration = 0;
+
+    foreach ($candidates as $targeturl) {
+        $curl = $curlclient ?? new curl();
+        $curl->resetHeader();
+        $curl->setHeader([
+            'Accept-Language: en-US,en;q=0.9',
+            'Cookie: CONSENT=YES+cb; SOCS=CAI',
+        ]);
+
+        $curlopts = [
+            'CURLOPT_USERAGENT' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 ' .
+                '(KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+            'CURLOPT_SSL_VERIFYPEER' => true,
+            'CURLOPT_SSL_VERIFYHOST' => 2,
+            'CURLOPT_TIMEOUT' => 7,
+            'CURLOPT_CONNECTTIMEOUT' => 4,
+            'CURLOPT_FOLLOWLOCATION' => false,
+            'CURLOPT_MAXREDIRS' => 0,
+            'CURLOPT_ENCODING' => '',
+        ];
+        if ($pinnedresolve !== null) {
+            $curlopts['CURLOPT_RESOLVE'] = $pinnedresolve;
+        }
+
+        $curl->setopt($curlopts);
+        $body = $curl->get($targeturl);
+        $info = is_array($curl->get_info()) ? $curl->get_info() : [];
+        $httpcode = isset($info['http_code']) ? (int)$info['http_code'] : 200;
+
+        if ($httpcode === 200 && is_string($body) && $body !== '') {
+            $snippet = (strlen($body) > $maxbytes) ? substr($body, 0, $maxbytes) : $body;
+            $duration = videotrack_parse_youtube_duration_from_html($snippet, $ytid);
+            if ($duration > 0) {
+                break;
+            }
+        } else if (!in_array($httpcode, [301, 302, 303, 307, 308], true)) {
+            break;
+        }
+    }
+
+    if ($curlclient === null) {
+        $requestcache[$ytid] = $duration;
+    }
+
+    return $duration;
+}
+
+/**
  * Checks whether a URL belongs strictly to an allowed HTTPS HeyGen share/page host.
  *
  * @param string $url The URL to validate.
@@ -1988,6 +2164,16 @@ function videotrack_add_instance($videotrack, $mform = null) {
             }
         } else {
             $videotrack->videourl = videotrack_process_video_url($videotrack->videourl);
+            if (
+                (int)($videotrack->manualtime ?? 0) <= 0
+                && empty($videotrack->isgdrive)
+                && videotrack_extract_youtube_id($videotrack->videourl) !== ''
+            ) {
+                $ytduration = videotrack_extract_youtube_duration($videotrack->videourl);
+                if ($ytduration > 0) {
+                    $videotrack->manualtime = $ytduration;
+                }
+            }
         }
     }
 
@@ -2083,6 +2269,16 @@ function videotrack_update_instance($videotrack, $mform = null) {
             }
         } else {
             $videotrack->videourl = videotrack_process_video_url($videotrack->videourl);
+            if (
+                (int)($videotrack->manualtime ?? 0) <= 0
+                && empty($videotrack->isgdrive)
+                && videotrack_extract_youtube_id($videotrack->videourl) !== ''
+            ) {
+                $ytduration = videotrack_extract_youtube_duration($videotrack->videourl);
+                if ($ytduration > 0) {
+                    $videotrack->manualtime = $ytduration;
+                }
+            }
         }
     }
 

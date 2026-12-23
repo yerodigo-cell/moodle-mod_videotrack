@@ -66,14 +66,14 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
 
             var getDuration = function() {
                 if (isYouTube && window.ytPlayer && window.ytPlayer.getDuration) {
-                    return window.ytPlayer.getDuration();
+                    return window.ytPlayer.getDuration() || Number(window.videotrackConfiguredDuration) || 0;
                 } else {
                     var video = document.getElementById('videotrack-player');
                     if (video && video.duration) {
                         return video.duration;
                     }
                 }
-                return 0;
+                return Number(window.videotrackConfiguredDuration) || 0;
             };
 
             var displayFloatingReaction = function(reactionCode) {

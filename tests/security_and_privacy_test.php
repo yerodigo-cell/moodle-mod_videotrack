@@ -960,6 +960,116 @@ final class security_and_privacy_test extends provider_testcase {
     }
 
     /**
+     * YouTube Shorts and youtu.be Short links extract exact duration while ignoring feed items, live streams, and non-YT URLs.
+     */
+    public function test_youtube_shorts_duration_extraction_and_redirect_handling(): void {
+        $shortid = 'SiiamXn0DH8';
+        $shorturl = 'https://www.youtube.com/shorts/' . $shortid . '?si=ShareToken123';
+        $shorthtml = '<!doctype html><html><head>'
+            . '<meta itemprop="duration" content="PT0M28S"></head><body>'
+            . '<script>var ytInitialPlayerResponse = {'
+            . '"videoDetails":{"videoId":"' . $shortid . '","title":"Airbrush {Short}","lengthSeconds":"27"},'
+            . '"streamingData":{"approxDurationMs":"27413"}'
+            . '}; var nextShort = {"videoDetails":{"videoId":"0s13fc2zhTA","lengthSeconds":"46"}};</script>'
+            . '</body></html>';
+
+        // 1. Direct Shorts HTML prioritizes target videoId lengthSeconds (27s) over recommended feed items (46s) and rounded ISO.
+        $this->assertSame(27, videotrack_parse_youtube_duration_from_html($shorthtml, $shortid));
+
+        // 2. Falls back cleanly to approxDurationMs and meta itemprop duration when videoDetails is absent.
+        $approxonly = '{"streamingData":{"approxDurationMs":"46890"}}';
+        $this->assertSame(46, videotrack_parse_youtube_duration_from_html($approxonly, $shortid));
+        $metaonly = '<html><head><meta content="PT0M17S" itemprop="duration"></head></html>';
+        $this->assertSame(17, videotrack_parse_youtube_duration_from_html($metaonly, $shortid));
+
+        // 3. Live streams with zero lengthSeconds return 0 so fixed-duration completion is not misconfigured.
+        $livehtml = '{"videoDetails":{"videoId":"' . $shortid . '","lengthSeconds":"0","isLiveContent":true}}';
+        $this->assertSame(0, videotrack_parse_youtube_duration_from_html($livehtml, $shortid));
+
+        // 4. Direct /shorts/{id} URL requests hardcoded https://www.youtube.com/shorts/{id} in a single hop.
+        $directcurl = $this->createMock(\curl::class);
+        $directcurl->expects($this->once())
+            ->method('get')
+            ->with('https://www.youtube.com/shorts/' . $shortid)
+            ->willReturn($shorthtml);
+        $directcurl->method('get_info')->willReturn(['http_code' => 200]);
+        $this->assertSame(27, videotrack_extract_youtube_duration($shorturl, $directcurl));
+
+        // 5. Short shared via youtu.be/{id} receives HTTP 303 on /watch and resolves via hardcoded /shorts/{id}.
+        $youtubecurl = new class ($shortid, $shorthtml) extends \curl {
+            /** @var string Target Short ID. */
+            private string $id;
+
+            /** @var string Canned Shorts HTML. */
+            private string $html;
+
+            /** @var array Requested URLs. */
+            public array $requested = [];
+
+            /**
+             * Constructor.
+             *
+             * @param string $id Short ID.
+             * @param string $html Shorts HTML payload.
+             */
+            public function __construct(string $id, string $html) {
+                $this->id = $id;
+                $this->html = $html;
+            }
+
+            /**
+             * No-op option setter for offline stub.
+             *
+             * @param array $options Curl options.
+             */
+            public function setopt($options = []) {
+            }
+
+            /**
+             * Simulates YouTube 303 redirect from /watch?v={id} to /shorts/{id} (even with untrusted Location header).
+             *
+             * @param string $url Target URL.
+             * @param array $params Unused params.
+             * @param array $options Unused options.
+             * @return string
+             */
+            public function get($url, $params = [], $options = []) {
+                $this->requested[] = $url;
+                if ($url === 'https://www.youtube.com/watch?v=' . $this->id) {
+                    $this->info = ['http_code' => 303, 'redirect_url' => 'http://evil.example.com/'];
+                    return '';
+                }
+                if ($url === 'https://www.youtube.com/shorts/' . $this->id) {
+                    $this->info = ['http_code' => 200];
+                    return $this->html;
+                }
+                $this->info = ['http_code' => 404];
+                return '';
+            }
+
+            /**
+             * Returns canned curl info.
+             *
+             * @return array
+             */
+            public function get_info() {
+                return $this->info ?? [];
+            }
+        };
+
+        $this->assertSame(27, videotrack_extract_youtube_duration('https://youtu.be/' . $shortid, $youtubecurl));
+        $this->assertSame([
+            'https://www.youtube.com/watch?v=' . $shortid,
+            'https://www.youtube.com/shorts/' . $shortid,
+        ], $youtubecurl->requested);
+
+        // 6. Non-YouTube URLs make zero outbound HTTP requests and return 0.
+        $nevercurl = $this->createMock(\curl::class);
+        $nevercurl->expects($this->never())->method('get');
+        $this->assertSame(0, videotrack_extract_youtube_duration('https://evil.example.com/shorts/' . $shortid, $nevercurl));
+    }
+
+    /**
      * Report helper enforces separate-groups mode and excludes suspended enrolments.
      */
     public function test_report_users_enforces_separate_groups_and_active_enrolments(): void {

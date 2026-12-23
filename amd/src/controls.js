@@ -301,12 +301,12 @@ define(['jquery', 'core/str'], function($, str) {
 
             var getPlayerDuration = function() {
                 if (isYouTube && window.ytPlayer && typeof window.ytPlayer.getDuration === 'function') {
-                    return Number(window.ytPlayer.getDuration()) || 0;
+                    return Number(window.ytPlayer.getDuration()) || Number(window.videotrackConfiguredDuration) || 0;
                 }
                 if (video && video.duration) {
                     return Number(video.duration) || 0;
                 }
-                return 0;
+                return Number(window.videotrackConfiguredDuration) || 0;
             };
 
             var clampSeekPercent = function(rawPercent) {
@@ -508,7 +508,7 @@ define(['jquery', 'core/str'], function($, str) {
                         }
 
                         var ct = window.ytPlayer.getCurrentTime() || 0;
-                        var dur = window.ytPlayer.getDuration() || 0;
+                        var dur = window.ytPlayer.getDuration() || Number(window.videotrackConfiguredDuration) || 0;
                         updateTimeUI(ct, dur);
                     }
                 }, 300);

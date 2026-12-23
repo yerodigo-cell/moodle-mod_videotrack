@@ -489,9 +489,13 @@ class mod_videotrack_mod_form extends moodleform_mod {
         $detectedremote = 0;
         if ($url !== '' && $manualseconds <= 0 && empty($errors['videourl'])) {
             $cleanurl = videotrack_sanitize_video_url($url);
-            if ($cleanurl !== '' && videotrack_is_allowed_heygen_url($cleanurl)) {
-                $heygenmeta = videotrack_extract_heygen_metadata($cleanurl);
-                $detectedremote = max(0, (int)($heygenmeta['duration'] ?? 0));
+            if ($cleanurl !== '') {
+                if (videotrack_is_allowed_heygen_url($cleanurl)) {
+                    $heygenmeta = videotrack_extract_heygen_metadata($cleanurl);
+                    $detectedremote = max(0, (int)($heygenmeta['duration'] ?? 0));
+                } else if (!$manualenabled && videotrack_extract_youtube_id($cleanurl) !== '') {
+                    $detectedremote = videotrack_extract_youtube_duration($cleanurl);
+                }
             }
         }
 

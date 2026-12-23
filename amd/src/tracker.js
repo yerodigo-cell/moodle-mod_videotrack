@@ -54,6 +54,7 @@ define(['jquery', 'core/ajax', 'core/notification'], function($, ajax, notificat
             var lastSavedTime = toNum(highestTime, 0);
             window.videotrackLastSavedPercent = lastSavedPercent;
             window.videotrackHighestPercent = Math.floor(highestPercent);
+            window.videotrackConfiguredDuration = Math.max(0, toNum(manualTime, 0));
             var completed = targetPercent > 0 && highestPercent >= targetPercent;
             var maxAllowedTime = lastSavedTime;
             var isForcing = false;

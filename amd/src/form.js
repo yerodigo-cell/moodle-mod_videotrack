@@ -48,19 +48,25 @@ define(['core/str', 'core/ajax', 'core/config'], function(str, ajax, cfg) {
      * @return {String} 11-character YouTube video ID or empty string.
      */
     var extractYouTubeId = function(rawUrl) {
+        var candidate = String(rawUrl || '').trim();
+        if (candidate === '') {
+            return '';
+        }
+        if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(candidate)) {
+            candidate = 'https://' + candidate;
+        }
         var parsed;
         try {
-            parsed = new URL(rawUrl);
+            parsed = new URL(candidate);
         } catch (e) {
             return '';
         }
-        var protocol = parsed.protocol.toLowerCase();
-        if (protocol !== 'http:' && protocol !== 'https:') {
+        if (['http:', 'https:'].indexOf(parsed.protocol.toLowerCase()) === -1) {
             return '';
         }
         var host = parsed.hostname.toLowerCase();
         var idPattern = /^[A-Za-z0-9_-]{11}$/;
-        if (host === 'youtu.be') {
+        if (['youtu.be', 'www.youtu.be'].indexOf(host) !== -1) {
             var shortSeg = parsed.pathname.replace(/^\/+/, '').split('/')[0] || '';
             return idPattern.test(shortSeg) ? shortSeg : '';
         }
@@ -78,8 +84,15 @@ define(['core/str', 'core/ajax', 'core/config'], function(str, ajax, cfg) {
         if (idPattern.test(vParam)) {
             return vParam;
         }
-        var pathMatch = parsed.pathname.match(/^\/(?:embed|shorts|v|live)\/([A-Za-z0-9_-]{11})(?:\/|$)/);
-        return pathMatch ? pathMatch[1] : '';
+        var pathPrefixes = ['embed', 'shorts', 'v', 'live'];
+        var segments = parsed.pathname.replace(/^\/+|\/+$/g, '').split('/');
+        for (var i = 0; i < segments.length - 1; i++) {
+            if (pathPrefixes.indexOf(segments[i].toLowerCase()) !== -1) {
+                var nextSeg = segments[i + 1] || '';
+                return idPattern.test(nextSeg) ? nextSeg : '';
+            }
+        }
+        return '';
     };
 
     /**
@@ -189,6 +202,9 @@ define(['core/str', 'core/ajax', 'core/config'], function(str, ajax, cfg) {
                     clearInterval(pollTimer);
                 }
                 try {
+                    if (player && typeof player.pauseVideo === 'function') {
+                        player.pauseVideo();
+                    }
                     if (player && typeof player.destroy === 'function') {
                         player.destroy();
                     }
@@ -203,41 +219,64 @@ define(['core/str', 'core/ajax', 'core/config'], function(str, ajax, cfg) {
 
             var timeoutId = setTimeout(function() {
                 finish(0);
-            }, 6500);
+            }, 4500);
+
+            var checks = 0;
+            var checkDur = function(targetPlayer) {
+                var activePlayer = targetPlayer || player;
+                var raw = (activePlayer && typeof activePlayer.getDuration === 'function')
+                    ? Number(activePlayer.getDuration())
+                    : 0;
+                if (isFinite(raw) && raw > 0) {
+                    clearTimeout(timeoutId);
+                    finish(Math.max(1, Math.floor(raw)));
+                    return true;
+                }
+                return false;
+            };
 
             try {
                 player = new window.YT.Player(target, {
-                    width: '1',
-                    height: '1',
+                    width: '200',
+                    height: '200',
                     videoId: ytId,
                     playerVars: {
                         autoplay: 0,
                         controls: 0,
-                        mute: 1
+                        mute: 1,
+                        playsinline: 1,
+                        rel: 0
                     },
                     events: {
                         onReady: function(ev) {
-                            var checks = 0;
-                            var checkDur = function() {
-                                checks++;
-                                var raw = (ev && ev.target && typeof ev.target.getDuration === 'function')
-                                    ? Number(ev.target.getDuration())
-                                    : 0;
-                                if (isFinite(raw) && raw > 0) {
-                                    clearTimeout(timeoutId);
-                                    finish(Math.max(1, Math.floor(raw)));
-                                    return true;
+                            var readyPlayer = (ev && ev.target) ? ev.target : player;
+                            if (checkDur(readyPlayer)) {
+                                return;
+                            }
+                            // YouTube Shorts omit videoDurationSeconds from embedPreview until muted playback starts.
+                            try {
+                                if (readyPlayer && typeof readyPlayer.mute === 'function') {
+                                    readyPlayer.mute();
                                 }
-                                if (checks >= 16) {
+                                if (readyPlayer && typeof readyPlayer.playVideo === 'function') {
+                                    readyPlayer.playVideo();
+                                }
+                            } catch (e) {
+                                // Fall through to polling / server metadata fallback.
+                            }
+                            pollTimer = setInterval(function() {
+                                checks++;
+                                if (checkDur(readyPlayer)) {
+                                    return;
+                                }
+                                if (checks >= 28) {
                                     clearTimeout(timeoutId);
                                     finish(0);
-                                    return true;
                                 }
-                                return false;
-                            };
-                            if (!checkDur()) {
-                                pollTimer = setInterval(checkDur, 150);
-                            }
+                            }, 120);
+                        },
+                        onStateChange: function(ev) {
+                            checkDur(ev && ev.target);
                         },
                         onError: function() {
                             clearTimeout(timeoutId);
@@ -519,7 +558,14 @@ define(['core/str', 'core/ajax', 'core/config'], function(str, ajax, cfg) {
             if (rawUrl !== '') {
                 var ytId = extractYouTubeId(rawUrl);
                 if (ytId !== '') {
-                    probeYouTubeDuration(ytId, handleResult);
+                    probeYouTubeDuration(ytId, function(ytSec) {
+                        if (ytSec > 0 || token !== probeToken) {
+                            handleResult(ytSec);
+                            return;
+                        }
+                        var normalizedYtUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : ('https://' + rawUrl);
+                        probeHeyGenDuration(normalizedYtUrl, resolvedContextId, handleResult);
+                    });
                 } else if (isHeyGenShareUrl(rawUrl)) {
                     probeHeyGenDuration(rawUrl, resolvedContextId, handleResult);
                 } else if (/^https?:\/\//i.test(rawUrl)) {

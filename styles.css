@@ -1834,12 +1834,14 @@ body.format-tiles li.activity.subtile.videotrack.vt-enhanced-subtile:hover .vt-s
 
 .vt-duration-probe-holder {
     position: fixed;
-    left: -9999px;
-    top: -9999px;
-    width: 1px;
-    height: 1px;
+    right: 0;
+    bottom: 0;
+    width: 200px;
+    height: 200px;
+    opacity: 0;
     overflow: hidden;
     pointer-events: none;
+    z-index: -1;
 }
 
 .vt-report-card {
